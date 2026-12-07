@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tk-core",
+    "crates/tk-torrent",
+    "crates/tk-platform",
+    "crates/tk-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+eframe = "0.34"
+egui = "0.34"
+egui_extras = { version = "0.34", features = ["all_loaders"] }
+image = "0.25"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+pelite = "0.10"
+sysinfo = "0.40"
+reflink-copy = "0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+tar = "0.4"
+xz2 = "0.1"
+flate2 = "1"
+directories = "6"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+rfd = "0.15"
+tempfile = "3"

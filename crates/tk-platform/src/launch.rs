@@ -1,0 +1,164 @@
+use std::path::{Path, PathBuf};
+use tk_core::{Fsr4Mode, GameEntry, RunnerEntry};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub envs: Vec<(String, String)>,
+    pub working_dir: PathBuf,
+}
+
+/// Builds the OS-appropriate launch plan (Linux `gamescope`/`mangohud`/`umu-run` + FSR 4 envs,
+/// or native Windows `.exe` launch).
+pub fn build_game_launch_plan(
+    game: &GameEntry,
+    runner: Option<&RunnerEntry>,
+    extra_args: &[String],
+) -> LaunchPlan {
+    let working_dir = game
+        .exe_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| game.install_dir.clone());
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = runner;
+        return LaunchPlan {
+            program: game.exe_path.to_string_lossy().to_string(),
+            args: extra_args.to_vec(),
+            envs: Vec::new(),
+            working_dir,
+        };
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut envs = Vec::new();
+        envs.push((
+            "WINEPREFIX".to_string(),
+            game.prefix_path.join("pfx").to_string_lossy().to_string(),
+        ));
+        envs.push((
+            "GAMEID".to_string(),
+            game.steam_app_id
+                .map(|id| format!("umu-{id}"))
+                .unwrap_or_else(|| "umu-0".to_string()),
+        ));
+
+        if let Some(r) = runner {
+            envs.push((
+                "PROTONPATH".to_string(),
+                r.install_dir.to_string_lossy().to_string(),
+            ));
+        }
+
+        match game.fsr4_mode {
+            Fsr4Mode::Off => {}
+            Fsr4Mode::Rdna4 => {
+                envs.push(("PROTON_FSR4_UPGRADE".to_string(), "1".to_string()));
+            }
+            Fsr4Mode::Rdna3 => {
+                envs.push(("PROTON_FSR4_RDNA3_UPGRADE".to_string(), "1".to_string()));
+            }
+        }
+        if game.fsr4_indicator {
+            envs.push(("PROTON_FSR4_INDICATOR".to_string(), "1".to_string()));
+        }
+        if game.mlfg_upgrade {
+            envs.push(("PROTON_MLFG_UPGRADE".to_string(), "1".to_string()));
+        }
+        if game.mangohud_enabled && !game.mangohud_config.trim().is_empty() {
+            envs.push((
+                "MANGOHUD_CONFIG".to_string(),
+                game.mangohud_config.trim().to_string(),
+            ));
+        }
+
+        let mut chain = Vec::new();
+        if game.gamescope_enabled {
+            chain.push("gamescope".to_string());
+            for tok in game.gamescope_args.split_whitespace() {
+                chain.push(tok.to_string());
+            }
+            chain.push("--".to_string());
+        }
+        if game.mangohud_enabled {
+            chain.push("mangohud".to_string());
+        }
+        chain.push("umu-run".to_string());
+        chain.push(game.exe_path.to_string_lossy().to_string());
+        chain.extend(extra_args.iter().cloned());
+
+        let program = chain.remove(0);
+        LaunchPlan {
+            program,
+            args: chain,
+            envs,
+            working_dir,
+        }
+    }
+}
+
+/// Builds the headless `setup.exe` invocation plan for FitGirl repacks.
+pub fn build_repack_setup_plan(
+    setup_exe: &Path,
+    install_dir: &Path,
+    prefix_dir: &Path,
+    ge_proton_dir: Option<&Path>,
+    ram_cap_mb: Option<u32>,
+) -> LaunchPlan {
+    let working_dir = setup_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| install_dir.to_path_buf());
+
+    let silent_args = vec![
+        "/VERYSILENT".to_string(),
+        "/SUPPRESSMSGBOXES".to_string(),
+        "/NORESTART".to_string(),
+        format!("/DIR={}", install_dir.to_string_lossy()),
+    ];
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (prefix_dir, ge_proton_dir, ram_cap_mb);
+        return LaunchPlan {
+            program: setup_exe.to_string_lossy().to_string(),
+            args: silent_args,
+            envs: Vec::new(),
+            working_dir,
+        };
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut envs = vec![
+            (
+                "WINEPREFIX".to_string(),
+                prefix_dir.join("pfx").to_string_lossy().to_string(),
+            ),
+            ("GAMEID".to_string(), "umu-0".to_string()),
+        ];
+        if let Some(proton) = ge_proton_dir {
+            envs.push((
+                "PROTONPATH".to_string(),
+                proton.to_string_lossy().to_string(),
+            ));
+        }
+        if let Some(mb) = ram_cap_mb {
+            envs.push(("TELEKINESIS_RAM_CAP_MB".to_string(), mb.to_string()));
+        }
+
+        let mut args = vec![setup_exe.to_string_lossy().to_string()];
+        args.extend(silent_args);
+
+        LaunchPlan {
+            program: "umu-run".to_string(),
+            args,
+            envs,
+            working_dir,
+        }
+    }
+}

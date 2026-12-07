@@ -1,0 +1,303 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RamCapMode {
+    Auto,
+    Limit2Gb,
+    Limit4Gb,
+    Uncapped,
+}
+
+impl RamCapMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (2 GB)",
+            Self::Limit2Gb => "2 GB",
+            Self::Limit4Gb => "4 GB",
+            Self::Uncapped => "Uncapped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RamDecision {
+    pub mode: RamCapMode,
+    pub effective_mb: Option<u32>,
+    pub total_ram_mb: u64,
+    pub available_ram_mb: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub preferred_languages: Vec<String>,
+    pub default_install_dir: PathBuf,
+    pub default_staging_dir: PathBuf,
+    pub opt_in_seeding: bool,
+    pub max_download_kbps: u64,
+    pub max_upload_kbps: u64,
+    pub seed_ratio_cap: f32,
+    pub ram_cap_mode: RamCapMode,
+}
+
+impl Settings {
+    pub fn with_defaults(default_install_dir: PathBuf, default_staging_dir: PathBuf) -> Self {
+        Self {
+            preferred_languages: vec!["english".to_string()],
+            default_install_dir,
+            default_staging_dir,
+            opt_in_seeding: false,
+            max_download_kbps: 0,
+            max_upload_kbps: 0,
+            seed_ratio_cap: 1.0,
+            ram_cap_mode: RamCapMode::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallStage {
+    Pending,
+    Downloading,
+    VerifyingBins,
+    PreparingPrefix,
+    UnpackingRepack,
+    InstallingDependencies,
+    FinalizingLibrary,
+    Completed,
+    Paused,
+    Cancelled,
+    Failed,
+}
+
+impl InstallStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Downloading => "Downloading",
+            Self::VerifyingBins => "Verifying Bins",
+            Self::PreparingPrefix => "Preparing Prefix",
+            Self::UnpackingRepack => "Unpacking Repack",
+            Self::InstallingDependencies => "Installing Dependencies",
+            Self::FinalizingLibrary => "Finalizing Library",
+            Self::Completed => "Completed",
+            Self::Paused => "Paused",
+            Self::Cancelled => "Cancelled",
+            Self::Failed => "Failed",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "Pending" => Self::Pending,
+            "Downloading" => Self::Downloading,
+            "Verifying Bins" => Self::VerifyingBins,
+            "Preparing Prefix" => Self::PreparingPrefix,
+            "Unpacking Repack" => Self::UnpackingRepack,
+            "Installing Dependencies" => Self::InstallingDependencies,
+            "Finalizing Library" => Self::FinalizingLibrary,
+            "Completed" => Self::Completed,
+            "Paused" => Self::Paused,
+            "Cancelled" => Self::Cancelled,
+            _ => Self::Failed,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallJob {
+    pub job_id: String,
+    pub title: String,
+    pub source_uri: String,
+    pub staging_dir: PathBuf,
+    pub install_dir: PathBuf,
+    pub auto_cleanup: bool,
+    pub ram_cap_mb: Option<u32>,
+    pub stage: InstallStage,
+    pub progress: f32,
+    pub status_text: String,
+    pub selected_files: Vec<usize>,
+    pub seed_override: Option<bool>,
+    pub error_message: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fsr4Mode {
+    Off,
+    Rdna4,
+    Rdna3,
+}
+
+impl Fsr4Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Rdna4 => "RDNA 4 (PROTON_FSR4_UPGRADE)",
+            Self::Rdna3 => "RDNA 3 (PROTON_FSR4_RDNA3_UPGRADE)",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "Rdna4" => Self::Rdna4,
+            "Rdna3" => Self::Rdna3,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn to_db(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Rdna4 => "Rdna4",
+            Self::Rdna3 => "Rdna3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameEntry {
+    pub game_id: String,
+    pub title: String,
+    pub exe_path: PathBuf,
+    pub install_dir: PathBuf,
+    pub prefix_path: PathBuf,
+    pub steam_app_id: Option<u32>,
+    pub cover_path: Option<PathBuf>,
+    pub hero_path: Option<PathBuf>,
+    pub runner_id: String,
+    pub fsr4_mode: Fsr4Mode,
+    pub fsr4_indicator: bool,
+    pub mlfg_upgrade: bool,
+    pub gamescope_enabled: bool,
+    pub gamescope_args: String,
+    pub mangohud_enabled: bool,
+    pub mangohud_config: String,
+    pub playtime_seconds: u64,
+    pub last_played_at: Option<i64>,
+    pub file_version: Option<String>,
+    pub is_running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DependencyKind {
+    VcRedist,
+    DirectX,
+    DotNet,
+    MediaFoundation,
+    CustomMsi,
+    CustomExe,
+    DllOverride,
+}
+
+impl DependencyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::VcRedist => "VC++ Redist",
+            Self::DirectX => "DirectX",
+            Self::DotNet => ".NET Runtime",
+            Self::MediaFoundation => "Media Foundation",
+            Self::CustomMsi => "MSI Package",
+            Self::CustomExe => "EXE Installer",
+            Self::DllOverride => "DLL Override",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "VcRedist" => Self::VcRedist,
+            "DirectX" => Self::DirectX,
+            "DotNet" => Self::DotNet,
+            "MediaFoundation" => Self::MediaFoundation,
+            "CustomMsi" => Self::CustomMsi,
+            "CustomExe" => Self::CustomExe,
+            _ => Self::DllOverride,
+        }
+    }
+
+    pub fn to_db(self) -> &'static str {
+        match self {
+            Self::VcRedist => "VcRedist",
+            Self::DirectX => "DirectX",
+            Self::DotNet => "DotNet",
+            Self::MediaFoundation => "MediaFoundation",
+            Self::CustomMsi => "CustomMsi",
+            Self::CustomExe => "CustomExe",
+            Self::DllOverride => "DllOverride",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrefixDependency {
+    pub id: i64,
+    pub game_id: String,
+    pub name: String,
+    pub kind: DependencyKind,
+    pub msi_product_guid: Option<String>,
+    pub installed_files: Vec<String>,
+    pub dll_overrides: Vec<(String, String)>,
+    pub installed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameSnapshot {
+    pub id: i64,
+    pub game_id: String,
+    pub version: String,
+    pub snapshot_dir: PathBuf,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunnerKind {
+    GeProton,
+    ProtonCachyOs,
+}
+
+impl RunnerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GeProton => "GE-Proton",
+            Self::ProtonCachyOs => "Proton-CachyOS",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "GeProton" => Self::GeProton,
+            _ => Self::ProtonCachyOs,
+        }
+    }
+
+    pub fn to_db(self) -> &'static str {
+        match self {
+            Self::GeProton => "GeProton",
+            Self::ProtonCachyOs => "ProtonCachyOs",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerEntry {
+    pub runner_id: String,
+    pub kind: RunnerKind,
+    pub version: String,
+    pub install_dir: PathBuf,
+    pub sha512: String,
+    pub is_active: bool,
+    pub is_previous: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveSpaceInfo {
+    pub mount_point: PathBuf,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
