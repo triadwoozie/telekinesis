@@ -69,6 +69,11 @@ pub struct TelekinesisApp {
     max_dl_mbps_buf: f32,
     max_ul_mbps_buf: f32,
     pub(crate) settings_proton_cachyos: bool,
+    pub(crate) settings_default_fsr4: bool,
+    pub(crate) settings_default_mangohud: bool,
+    pub(crate) settings_default_gamescope: bool,
+    #[cfg(target_os = "windows")]
+    pub(crate) settings_defender_auto: bool,
 
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
@@ -149,6 +154,11 @@ impl TelekinesisApp {
             max_dl_mbps_buf: 0.0,
             max_ul_mbps_buf: 0.0,
             settings_proton_cachyos: true,
+            settings_default_fsr4: true,
+            settings_default_mangohud: false,
+            settings_default_gamescope: false,
+            #[cfg(target_os = "windows")]
+            settings_defender_auto: true,
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -326,26 +336,86 @@ impl TelekinesisApp {
         let active_count = active_jobs(&self.jobs).len();
 
         egui::Panel::top("tk_top_chrome")
-            .exact_size(58.0)
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 0)))
+            .exact_size(64.0)
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 0)))
             .show_inside(root_ui, |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
+                let header_rect = ui.max_rect();
+                let tabs_total_w = 84.0 * 4.0 + 8.0 * 3.0; // 360px
+                let center_x = header_rect.center().x;
+                let center_rect = Rect::from_center_size(
+                    pos2(center_x, header_rect.center().y),
+                    vec2(tabs_total_w, 48.0),
+                );
 
-                    // Left: Custom painted Telekinesis mark (20x20px) + Telekinesis (15px Bold) + v0.1.0 (11.5px #8e929b)
-                    let (mark_rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    widgets::telekinesis_mark(ui.painter(), mark_rect.center(), 20.0);
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Telekinesis")
-                            .size(15.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("v0.1.0").size(11.5).color(theme::TEXT_FAINT));
+                // Left Header (24px left margin): Telekinesis (16px SemiBold) + 8px gap + v0.1.0 (11.5px #7d7465)
+                let left_rect = Rect::from_min_max(
+                    pos2(header_rect.min.x, header_rect.min.y),
+                    pos2(
+                        (center_rect.min.x - 12.0).max(header_rect.min.x),
+                        header_rect.max.y,
+                    ),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new("Telekinesis")
+                                .size(16.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("v0.1.0").size(11.5).color(theme::TEXT_FAINT));
 
-                    // Right cluster: all vertically centered on bar midline
+                        let drag_w = ui.available_width().max(0.0);
+                        if drag_w > 4.0 {
+                            let (_, drag_resp) =
+                                ui.allocate_exact_size(vec2(drag_w, 56.0), Sense::drag());
+                            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                        }
+                    });
+                });
+
+                // Center: 4 equal 84x48px stacked nav tabs centered on header_rect.center().x
+                ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect), |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for (route, glyph, label) in [
+                            (NavRoute::Library, icons::SQUARES_FOUR, "Library"),
+                            (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, "Downloads"),
+                            (NavRoute::RunnersAndPrefixes, icons::HARD_DRIVES, "Storage"),
+                            (NavRoute::Settings, icons::GEAR, "Settings"),
+                        ] {
+                            let active = self.nav.current() == route;
+                            let resp = widgets::stacked_nav_tab(ui, glyph, label, active);
+                            if route == NavRoute::Downloads && active_count > 0 {
+                                ui.painter().circle_filled(
+                                    pos2(resp.rect.max.x - 12.0, resp.rect.min.y + 10.0),
+                                    3.5,
+                                    theme::ACCENT_TELEMETRY,
+                                );
+                            }
+                            if resp.clicked() {
+                                self.nav.push(route);
+                                if route == NavRoute::RunnersAndPrefixes {
+                                    self.send_cmd(BackendCommand::RefreshPrefixStats);
+                                }
+                            }
+                        }
+                    });
+                });
+
+                // Right Header (24px right margin): + Add Repack + 12px + 22px divider + 12px + 28x28 window controls
+                let right_rect = Rect::from_min_max(
+                    pos2(
+                        (center_rect.max.x + 12.0).min(header_rect.max.x),
+                        header_rect.min.y,
+                    ),
+                    pos2(header_rect.max.x, header_rect.max.y),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
 
@@ -367,8 +437,7 @@ impl TelekinesisApp {
                         }
 
                         ui.add_space(12.0);
-                        // 24px-tall 1px #2e3036 vertical separator
-                        let (div_rect, _) = ui.allocate_exact_size(vec2(1.0, 24.0), Sense::hover());
+                        let (div_rect, _) = ui.allocate_exact_size(vec2(1.0, 22.0), Sense::hover());
                         ui.painter()
                             .rect_filled(div_rect, CornerRadius::ZERO, theme::BORDER);
                         ui.add_space(12.0);
@@ -378,37 +447,11 @@ impl TelekinesisApp {
                         {
                             self.open_preflight_with(None);
                         }
-                        ui.add_space(12.0);
 
-                        for (route, glyph, label) in [
-                            (NavRoute::Settings, icons::GEAR, "Settings"),
-                            (NavRoute::RunnersAndPrefixes, icons::HARD_DRIVES, "Storage"),
-                            (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, "Downloads"),
-                            (NavRoute::Library, icons::SQUARES_FOUR, "Library"),
-                        ] {
-                            let active = self.nav.current() == route;
-                            let resp = widgets::stacked_nav_tab(ui, glyph, label, active);
-                            if route == NavRoute::Downloads && active_count > 0 {
-                                ui.painter().circle_filled(
-                                    pos2(resp.rect.max.x - 10.0, resp.rect.min.y + 10.0),
-                                    3.5,
-                                    theme::ACCENT_TELEMETRY,
-                                );
-                            }
-                            if resp.clicked() {
-                                self.nav.push(route);
-                                if route == NavRoute::RunnersAndPrefixes {
-                                    self.send_cmd(BackendCommand::RefreshPrefixStats);
-                                }
-                            }
-                            ui.add_space(6.0);
-                        }
-
-                        // Empty middle region handles window drag without blocking buttons
                         let drag_w = ui.available_width().max(0.0);
                         if drag_w > 4.0 {
                             let (_, drag_resp) =
-                                ui.allocate_exact_size(vec2(drag_w, 50.0), Sense::drag());
+                                ui.allocate_exact_size(vec2(drag_w, 56.0), Sense::drag());
                             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
@@ -849,172 +892,176 @@ impl TelekinesisApp {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show_inside(root_ui, |ui| {
-                // Sub-Header (46px height, 24px L/R padding, 1px bottom border #27282d)
-                let (sub_rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-                let sub_inner = Rect::from_min_max(
-                    pos2(sub_rect.min.x + 24.0, sub_rect.min.y),
-                    pos2(sub_rect.max.x - 24.0, sub_rect.max.y),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(sub_inner), |ui| {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for (idx, (cat, label)) in [
-                            (LibraryCategory::AllGames, "All Games"),
-                            (LibraryCategory::Installed, "Installed"),
-                            (LibraryCategory::Installing, "Installing"),
-                            (LibraryCategory::Favorites, "Favorites"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if idx > 0 {
-                                ui.add_space(18.0);
-                            }
-                            if widgets::sub_tab(ui, label, self.category == cat).clicked() {
-                                self.category = cat;
-                            }
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let active_filters = usize::from(self.filter.fsr4_only)
-                                + usize::from(self.filter.has_prefix_overrides)
-                                + usize::from(self.filter.installing_only);
-                            let filter_label = if active_filters > 0 {
-                                format!("Filter & Sort ({active_filters})")
-                            } else {
-                                "Filter & Sort".to_string()
-                            };
-                            let resp = widgets::secondary_button(
-                                ui,
-                                Some(icons::SLIDERS_HORIZONTAL),
-                                &filter_label,
-                                None,
-                                32.0,
-                            );
-                            filter_btn_rect = resp.rect;
-                            if resp.clicked() {
-                                self.filter_popover_open = !self.filter_popover_open;
+                centered_container(ui, 1040.0, |ui| {
+                    // Sub-Header (46px height, aligned with 24px header rails, 1px bottom border)
+                    let (sub_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(sub_rect), |ui| {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (idx, (cat, label)) in [
+                                (LibraryCategory::AllGames, "All Games"),
+                                (LibraryCategory::Favorites, "Favorites"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                if idx > 0 {
+                                    ui.add_space(20.0);
+                                }
+                                if widgets::sub_tab(ui, label, self.category == cat).clicked() {
+                                    self.category = cat;
+                                }
                             }
 
-                            // Grid / List segmented toggle (32x32px buttons inside shared CornerRadius::same(8) container)
-                            Frame::new()
-                                .fill(theme::CONTROL_BG)
-                                .corner_radius(theme::RADIUS_CONTROL)
-                                .inner_margin(Margin::ZERO)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        if widgets::icon_button(
-                                            ui,
-                                            vec2(32.0, 32.0),
-                                            self.view_mode == ViewMode::Grid,
-                                            "Grid View",
-                                            icons::SQUARES_FOUR,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.view_mode = ViewMode::Grid;
-                                        }
-                                        if widgets::icon_button(
-                                            ui,
-                                            vec2(32.0, 32.0),
-                                            self.view_mode == ViewMode::List,
-                                            "List View",
-                                            icons::LIST_BULLETS,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.view_mode = ViewMode::List;
-                                        }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let active_filters = usize::from(self.filter.fsr4_only)
+                                    + usize::from(self.filter.has_prefix_overrides)
+                                    + usize::from(self.filter.installing_only)
+                                    + usize::from(self.category == LibraryCategory::Installed);
+                                let filter_label = if active_filters > 0 {
+                                    format!("Filter & Sort ({active_filters})")
+                                } else {
+                                    "Filter & Sort".to_string()
+                                };
+                                let resp = widgets::secondary_button(
+                                    ui,
+                                    Some(icons::SLIDERS_HORIZONTAL),
+                                    &filter_label,
+                                    None,
+                                    32.0,
+                                );
+                                filter_btn_rect = resp.rect;
+                                if resp.clicked() {
+                                    self.filter_popover_open = !self.filter_popover_open;
+                                }
+
+                                // Grid / List segmented toggle (32x32px each = 64px total)
+                                Frame::new()
+                                    .fill(theme::CONTROL_BG)
+                                    .corner_radius(theme::RADIUS_CONTROL)
+                                    .inner_margin(Margin::ZERO)
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            if widgets::icon_button(
+                                                ui,
+                                                vec2(32.0, 32.0),
+                                                self.view_mode == ViewMode::Grid,
+                                                "Grid View",
+                                                icons::SQUARES_FOUR,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.view_mode = ViewMode::Grid;
+                                            }
+                                            if widgets::icon_button(
+                                                ui,
+                                                vec2(32.0, 32.0),
+                                                self.view_mode == ViewMode::List,
+                                                "List View",
+                                                icons::LIST_BULLETS,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.view_mode = ViewMode::List;
+                                            }
+                                        });
                                     });
-                                });
 
-                            widgets::pill_search_bar(
-                                ui,
-                                &mut self.search_query,
-                                240.0,
-                                "Search library",
-                            );
+                                widgets::pill_search_bar(
+                                    ui,
+                                    &mut self.search_query,
+                                    220.0,
+                                    "Search library",
+                                );
+                            });
                         });
                     });
-                });
-                ui.painter().line_segment(
-                    [
-                        pos2(sub_rect.min.x, sub_rect.max.y),
-                        pos2(sub_rect.max.x, sub_rect.max.y),
-                    ],
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x27, 0x28, 0x2d)),
-                );
+                    ui.painter().line_segment(
+                        [
+                            pos2(sub_rect.min.x, sub_rect.max.y),
+                            pos2(sub_rect.max.x, sub_rect.max.y),
+                        ],
+                        Stroke::new(1.0_f32, theme::BORDER),
+                    );
 
-                Frame::NONE.inner_margin(Margin::same(24)).show(ui, |ui| {
-                    let override_ids: HashSet<String> = self
-                        .deps_cache
-                        .iter()
-                        .filter(|(_, deps)| !deps.is_empty())
-                        .map(|(id, _)| id.clone())
-                        .collect();
+                    Frame::NONE
+                        .inner_margin(Margin::symmetric(0, 20))
+                        .show(ui, |ui| {
+                            let override_ids: HashSet<String> = self
+                                .deps_cache
+                                .iter()
+                                .filter(|(_, deps)| !deps.is_empty())
+                                .map(|(id, _)| id.clone())
+                                .collect();
 
-                    let filtered_games: Vec<GameEntry> = filter_and_sort_games(
-                        &self.games,
-                        self.category,
-                        &self.search_query,
-                        self.sort_by,
-                        &self.filter,
-                        &self.favorites,
-                        &override_ids,
-                    )
-                    .into_iter()
-                    .cloned()
-                    .collect();
+                            let filtered_games: Vec<GameEntry> = filter_and_sort_games(
+                                &self.games,
+                                self.category,
+                                &self.search_query,
+                                self.sort_by,
+                                &self.filter,
+                                &self.favorites,
+                                &override_ids,
+                            )
+                            .into_iter()
+                            .cloned()
+                            .collect();
 
-                    let installing: Vec<InstallJob> = if self.category == LibraryCategory::Favorites
-                    {
-                        Vec::new()
-                    } else {
-                        active_jobs(&self.jobs).into_iter().cloned().collect()
-                    };
+                            let installing: Vec<InstallJob> =
+                                if self.category == LibraryCategory::Favorites {
+                                    Vec::new()
+                                } else {
+                                    active_jobs(&self.jobs).into_iter().cloned().collect()
+                                };
 
-                    if filtered_games.is_empty() && installing.is_empty() {
-                        self.render_onboarding_card(ctx, ui);
-                        return;
-                    }
+                            if filtered_games.is_empty() && installing.is_empty() {
+                                self.render_onboarding_card(ctx, ui);
+                                return;
+                            }
 
-                    ScrollArea::vertical().show(ui, |ui| match self.view_mode {
-                        ViewMode::Grid => {
-                            let cols = 6usize;
-                            let gutter = 14.0;
-                            let avail = ui.available_width();
-                            let card_w =
-                                ((avail - gutter * (cols as f32 - 1.0)) / cols as f32).max(110.0);
-                            let cover_h = card_w * 1.5;
+                            ScrollArea::vertical().show(ui, |ui| match self.view_mode {
+                                ViewMode::Grid => {
+                                    let cols = 6usize;
+                                    let gutter = 14.0;
+                                    let avail = ui.available_width();
+                                    let card_w = ((avail - gutter * (cols as f32 - 1.0))
+                                        / cols as f32)
+                                        .max(110.0);
+                                    let cover_h = card_w * 1.5;
 
-                            let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
-                                installing.into_iter().map(|j| (None, Some(j))).collect();
-                            items.extend(filtered_games.into_iter().map(|g| (Some(g), None)));
+                                    let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
+                                        installing.into_iter().map(|j| (None, Some(j))).collect();
+                                    items.extend(
+                                        filtered_games.into_iter().map(|g| (Some(g), None)),
+                                    );
 
-                            for row in items.chunks(cols) {
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gutter;
-                                    for (g_opt, j_opt) in row {
-                                        if let Some(g) = g_opt {
-                                            self.render_cover_card(ctx, ui, g, card_w, cover_h);
-                                        } else if let Some(j) = j_opt {
-                                            render_installing_card(ui, j, card_w, cover_h);
-                                        }
+                                    for row in items.chunks(cols) {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = gutter;
+                                            for (g_opt, j_opt) in row {
+                                                if let Some(g) = g_opt {
+                                                    self.render_cover_card(
+                                                        ctx, ui, g, card_w, cover_h,
+                                                    );
+                                                } else if let Some(j) = j_opt {
+                                                    render_installing_card(ui, j, card_w, cover_h);
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(16.0);
                                     }
-                                });
-                                ui.add_space(16.0);
-                            }
-                        }
-                        ViewMode::List => {
-                            for g in &filtered_games {
-                                self.render_list_row(ctx, ui, g);
-                                ui.add_space(8.0);
-                            }
-                        }
-                    });
+                                }
+                                ViewMode::List => {
+                                    for g in &filtered_games {
+                                        self.render_list_row(ctx, ui, g);
+                                        ui.add_space(8.0);
+                                    }
+                                }
+                            });
+                        });
                 });
             });
 
@@ -1054,6 +1101,16 @@ impl TelekinesisApp {
                                     .strong()
                                     .color(theme::TEXT_SECTION),
                             );
+                            let mut installed_only = self.category == LibraryCategory::Installed;
+                            if widgets::checkbox(ui, &mut installed_only, "Installed Only")
+                                .clicked()
+                            {
+                                self.category = if installed_only {
+                                    LibraryCategory::Installed
+                                } else {
+                                    LibraryCategory::AllGames
+                                };
+                            }
                             widgets::checkbox(ui, &mut self.filter.fsr4_only, "FSR 4 Enabled");
                             widgets::checkbox(
                                 ui,
@@ -1430,139 +1487,151 @@ impl TelekinesisApp {
 
     fn render_downloads_view(&mut self, root_ui: &mut Ui) {
         egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::same(24)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 18)))
             .show_inside(root_ui, |ui| {
-                let total_w = ui.available_width();
-                let left_w = (total_w * 0.65 - 8.0).max(360.0);
-                let right_w = (total_w - left_w - 16.0).max(280.0);
+                let body_h = ui.available_height();
+                centered_container(ui, 1040.0, |ui| {
+                    let total_w = ui.available_width();
+                    let left_w = (total_w * 0.60 - 8.0).max(320.0);
+                    let right_w = (total_w - left_w - 16.0).max(260.0);
 
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(left_w, ui.available_height()),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ScrollArea::vertical().id_salt("dl_left_col").show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Active Pipeline Queue")
-                                        .size(theme::FONT_SECTION)
-                                        .strong()
-                                        .color(theme::TEXT_SECTION),
-                                );
-                                ui.add_space(8.0);
-                                if self.jobs.is_empty() {
-                                    Frame::new()
-                                        .fill(theme::CARD_BG)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(theme::RADIUS_CARD)
-                                        .inner_margin(Margin::same(20))
-                                        .show(ui, |ui| {
-                                            ui.set_width((left_w - 44.0).max(200.0));
-                                            ui.label(
-                                                RichText::new("No active or recent repack jobs.")
-                                                    .size(theme::FONT_BODY)
-                                                    .color(theme::TEXT_MUTED),
-                                            );
-                                        });
-                                } else {
-                                    for job in self.jobs.clone() {
-                                        self.render_job_card(ui, &job, left_w - 4.0);
-                                        ui.add_space(14.0);
-                                    }
-                                }
-
-                                ui.add_space(16.0);
-                                ui.label(
-                                    RichText::new("Dual-Proton Runner Manager")
-                                        .size(theme::FONT_SECTION)
-                                        .strong()
-                                        .color(theme::TEXT_SECTION),
-                                );
-                                ui.add_space(8.0);
-                                self.render_runner_cards(ui, left_w - 4.0);
-
-                                ui.add_space(16.0);
-                                Frame::new()
-                                    .fill(theme::CARD_BG)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(theme::RADIUS_CARD)
-                                    .inner_margin(Margin::same(20))
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, body_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ScrollArea::vertical()
+                                    .id_salt("dl_left_col")
+                                    .max_height(body_h)
+                                    .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        ui.vertical(|ui| {
-                                            ui.set_width((left_w - 44.0).max(200.0));
-                                            ui.label(
-                                                RichText::new("Prefix Storage Deduplication")
-                                                    .size(theme::FONT_SECTION)
-                                                    .strong()
-                                                    .color(theme::TEXT_SECTION),
-                                            );
-                                            ui.add_space(4.0);
-                                            let delta_sum: u64 =
-                                                self.prefix_stats.per_game_bytes.values().sum();
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "_base_template: {} · {} active prefixes ({} total)",
-                                                    format_bytes(self.prefix_stats.base_template_bytes),
-                                                    self.prefix_stats.per_game_bytes.len(),
-                                                    format_bytes(delta_sum)
-                                                ))
-                                                .size(theme::FONT_BODY)
-                                                .color(theme::TEXT_MUTED),
-                                            );
-                                        });
-                                    });
-                            });
-                        },
-                    );
-
-                    ui.add_space(16.0);
-
-                    Frame::new()
-                        .fill(theme::CARD_BG)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(theme::RADIUS_CARD)
-                        .inner_margin(Margin::same(20))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                let inner_w = (right_w - 40.0).max(220.0);
-                                ui.set_width(inner_w);
-                                ScrollArea::vertical().id_salt("dl_right_col").show(ui, |ui| {
+                                    let col_w = ui.available_width();
                                     ui.label(
-                                        RichText::new("DOWNLOAD SPEED")
+                                        RichText::new("ACTIVE PIPELINE QUEUE")
                                             .size(11.0)
                                             .strong()
                                             .color(theme::TEXT_FAINT),
                                     );
                                     ui.add_space(8.0);
+                                    if self.jobs.is_empty() {
+                                        Frame::new()
+                                            .fill(theme::CARD_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(theme::RADIUS_CARD)
+                                            .inner_margin(Margin::same(18))
+                                            .show(ui, |ui| {
+                                                ui.set_width((col_w - 36.0).max(200.0));
+                                                ui.label(
+                                                    RichText::new("No active or recent repack jobs.")
+                                                        .size(theme::FONT_BODY)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+                                    } else {
+                                        for job in self.jobs.clone() {
+                                            self.render_job_card(ui, &job, col_w);
+                                            ui.add_space(14.0);
+                                        }
+                                    }
 
-                                    let dl_vec: Vec<f32> = self.dl_history.iter().copied().collect();
-                                    let wr_vec: Vec<f32> = self.write_history.iter().copied().collect();
-                                    let ul_vec: Vec<f32> = self.ul_history.iter().copied().collect();
-
-                                    widgets::dual_area_sparkline(
-                                        ui,
-                                        &dl_vec,
-                                        &wr_vec,
-                                        vec2(inner_w, 84.0),
-                                        theme::ACCENT_SECONDARY,
-                                        theme::ACCENT_TELEMETRY,
-                                        "Download / Write & Unpack",
-                                        &format!(
-                                            "{:.1} / {:.1} MB/s",
-                                            dl_vec.last().copied().unwrap_or(0.0),
-                                            wr_vec.last().copied().unwrap_or(0.0)
-                                        ),
+                                    ui.add_space(14.0);
+                                    ui.label(
+                                        RichText::new("DUAL-PROTON RUNNER MANAGER")
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme::TEXT_FAINT),
                                     );
                                     ui.add_space(8.0);
-                                    widgets::dual_area_sparkline(
-                                        ui,
-                                        &ul_vec,
-                                        &[],
-                                        vec2(inner_w, 56.0),
-                                        theme::STATUS_OK,
-                                        theme::STATUS_OK,
-                                        "Upload (Opt-In Seeding)",
-                                        &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
-                                    );
+                                    self.render_runner_cards(ui, col_w);
+
+                                    ui.add_space(14.0);
+                                    Frame::new()
+                                        .fill(theme::CARD_BG)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(theme::RADIUS_CARD)
+                                        .inner_margin(Margin::same(18))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width((col_w - 36.0).max(200.0));
+                                                ui.label(
+                                                    RichText::new("Prefix Storage Deduplication")
+                                                        .size(theme::FONT_SECTION)
+                                                        .strong()
+                                                        .color(theme::TEXT_SECTION),
+                                                );
+                                                ui.add_space(4.0);
+                                                let delta_sum: u64 =
+                                                    self.prefix_stats.per_game_bytes.values().sum();
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "_base_template: {} · {} active prefixes ({} total)",
+                                                        format_bytes(self.prefix_stats.base_template_bytes),
+                                                        self.prefix_stats.per_game_bytes.len(),
+                                                        format_bytes(delta_sum)
+                                                    ))
+                                                    .size(theme::FONT_BODY)
+                                                    .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+                                        });
+                                });
+                            },
+                        );
+
+                        ui.add_space(16.0);
+
+                        Frame::new()
+                            .fill(theme::CARD_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(theme::RADIUS_CARD)
+                            .inner_margin(Margin::same(18))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    let inner_w = (right_w - 36.0).max(200.0);
+                                    ui.set_width(inner_w);
+                                    ScrollArea::vertical()
+                                        .id_salt("dl_right_col")
+                                        .max_height((body_h - 38.0).max(200.0))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                        let full_w = ui.available_width();
+                                        ui.label(
+                                            RichText::new("DOWNLOAD SPEED")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                        ui.add_space(8.0);
+
+                                        let dl_vec: Vec<f32> = self.dl_history.iter().copied().collect();
+                                        let wr_vec: Vec<f32> = self.write_history.iter().copied().collect();
+                                        let ul_vec: Vec<f32> = self.ul_history.iter().copied().collect();
+
+                                        widgets::dual_area_sparkline(
+                                            ui,
+                                            &dl_vec,
+                                            &wr_vec,
+                                            vec2(full_w, 52.0),
+                                            theme::ACCENT_SECONDARY,
+                                            theme::ACCENT_TELEMETRY,
+                                            "Download / Write & Unpack",
+                                            &format!(
+                                                "{:.1} / {:.1} MB/s",
+                                                dl_vec.last().copied().unwrap_or(0.0),
+                                                wr_vec.last().copied().unwrap_or(0.0)
+                                            ),
+                                        );
+                                        ui.add_space(8.0);
+                                        widgets::dual_area_sparkline(
+                                            ui,
+                                            &ul_vec,
+                                            &[],
+                                            vec2(full_w, 52.0),
+                                            theme::STATUS_OK,
+                                            theme::STATUS_OK,
+                                            "Upload (Opt-In Seeding)",
+                                            &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
+                                        );
 
                                     ui.add_space(12.0);
                                     widgets::disclosure_row(
@@ -1683,8 +1752,8 @@ impl TelekinesisApp {
                                         widgets::progress_bar(
                                             ui,
                                             frac,
-                                            inner_w,
-                                            6.0,
+                                            full_w,
+                                            8.0,
                                             theme::ACCENT_TELEMETRY,
                                         );
                                         ui.add_space(8.0);
@@ -1698,7 +1767,7 @@ impl TelekinesisApp {
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.default_install_buf)
-                                                .desired_width((inner_w - 86.0).max(110.0)),
+                                                .desired_width((full_w - 86.0).max(110.0)),
                                         );
                                         if widgets::secondary_button(
                                             ui,
@@ -1720,7 +1789,8 @@ impl TelekinesisApp {
                                     });
                                 });
                             });
-                        });
+                    });
+                });
                 });
             });
     }
@@ -1877,9 +1947,14 @@ impl TelekinesisApp {
     /// Longshot v1.3.1 Storage Visual Breakdown (6 category cards, proportional bar, 65/35 detail split).
     fn render_storage_view(&mut self, root_ui: &mut Ui) {
         egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 18)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 18)))
             .show_inside(root_ui, |ui| {
-                let total_managed = self.prefix_stats.installed_games_bytes
+                ScrollArea::vertical()
+                    .id_salt("storage_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        centered_container(ui, 1040.0, |ui| {
+                    let total_managed = self.prefix_stats.installed_games_bytes
                     + self.prefix_stats.staging_bytes
                     + self.prefix_stats.runners_bytes
                     + self.prefix_stats.prefixes_bytes
@@ -2370,6 +2445,9 @@ impl TelekinesisApp {
                         },
                     );
                 });
+                        ui.add_space(18.0);
+                        });
+                    });
             });
     }
 
@@ -3122,4 +3200,18 @@ fn paint_canvas_gradient(p: &egui::Painter, rect: Rect, radius: f32) {
     }
     mesh.add_triangle(0, last, first);
     p.add(egui::Shape::mesh(mesh));
+}
+
+fn centered_container(ui: &mut Ui, max_w: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let avail_w = ui.available_width();
+    let content_w = (avail_w - 48.0).clamp(320.0, max_w);
+    let side_pad = ((avail_w - content_w) * 0.5).max(24.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(side_pad);
+        ui.vertical(|ui| {
+            ui.set_width(content_w);
+            add_contents(ui);
+        });
+    });
 }

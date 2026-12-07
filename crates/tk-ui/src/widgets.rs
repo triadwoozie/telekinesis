@@ -51,7 +51,7 @@ pub fn primary_button(
     } else {
         0.0
     };
-    let natural_w = PAD_X * 2.0 + icon_w + text_galley.size().x;
+    let natural_w = 12.0 * 2.0 + icon_w + text_galley.size().x;
     let final_w = width.unwrap_or(natural_w);
 
     let (rect, resp) = ui.allocate_exact_size(vec2(final_w, height), Sense::click());
@@ -102,7 +102,7 @@ pub fn secondary_button(
     } else {
         0.0
     };
-    let natural_w = PAD_X * 2.0 + icon_w + text_galley.size().x;
+    let natural_w = 12.0 * 2.0 + icon_w + text_galley.size().x;
     let final_w = width.unwrap_or(natural_w);
 
     let (rect, resp) = ui.allocate_exact_size(vec2(final_w, height), Sense::click());
@@ -155,7 +155,7 @@ pub fn coral_destructive_button(ui: &mut Ui, label: &str, width: f32, height: f3
 }
 
 pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(68.0, 46.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 48.0), Sense::click());
     let p = ui.painter();
 
     if active {
@@ -171,13 +171,13 @@ pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> R
     };
     icons::paint_glyph(
         p,
-        pos2(rect.center().x, rect.center().y - 8.5),
+        pos2(rect.center().x, rect.center().y - 9.0),
         glyph,
         15.0,
         if active { theme::ACCENT_TELEMETRY } else { fg },
     );
     p.text(
-        pos2(rect.center().x, rect.center().y + 10.5),
+        pos2(rect.center().x, rect.center().y + 11.0),
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(11.0),
