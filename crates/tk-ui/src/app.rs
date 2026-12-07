@@ -11,12 +11,22 @@ use egui::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_bytes};
+#[cfg(target_os = "linux")]
+use tk_core::lutris::{LutrisDiscoveredGame, PrefixImportMode};
 use tk_core::{
-    AppPaths, DriveSpaceInfo, Fsr4Mode, GameEntry, GameSnapshot, InstallJob, InstallStage,
-    PrefixDependency, RamCapMode, RunnerEntry, RunnerKind, Settings,
+    AppPaths, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot, InstallJob,
+    InstallStage, PrefixDependency, RamCapMode, RunnerEntry, RunnerKind, Settings,
 };
 use tk_platform::defender::DefenderStatus;
 use tk_platform::deps::curated_runtimes;
+
+#[cfg(target_os = "linux")]
+pub struct LutrisImportModalState {
+    pub loading: bool,
+    pub items: Vec<LutrisDiscoveredGame>,
+    pub selected: Vec<bool>,
+    pub prefix_mode: PrefixImportMode,
+}
 
 pub struct TelekinesisApp {
     backend: BackendHandle,
@@ -74,6 +84,8 @@ pub struct TelekinesisApp {
     pub(crate) settings_default_gamescope: bool,
     #[cfg(target_os = "windows")]
     pub(crate) settings_defender_auto: bool,
+    #[cfg(target_os = "linux")]
+    lutris_modal: Option<LutrisImportModalState>,
 
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
@@ -159,6 +171,8 @@ impl TelekinesisApp {
             settings_default_gamescope: false,
             #[cfg(target_os = "windows")]
             settings_defender_auto: true,
+            #[cfg(target_os = "linux")]
+            lutris_modal: None,
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -167,6 +181,17 @@ impl TelekinesisApp {
 
     pub(crate) fn send_cmd(&self, cmd: BackendCommand) {
         let _ = self.backend.cmd_tx.try_send(cmd);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_lutris_import_modal(&mut self) {
+        self.lutris_modal = Some(LutrisImportModalState {
+            loading: true,
+            items: Vec::new(),
+            selected: Vec::new(),
+            prefix_mode: PrefixImportMode::InPlace,
+        });
+        self.send_cmd(BackendCommand::DiscoverLutris);
     }
 
     fn open_preflight_with(&mut self, uri: Option<String>) {
@@ -266,6 +291,16 @@ impl TelekinesisApp {
                     self.running_ids = running_game_ids;
                 }
                 UiEvent::Toast(msg) => self.toast_text = Some(msg),
+                #[cfg(target_os = "linux")]
+                UiEvent::LutrisDiscovered(items) => {
+                    let selected = items.iter().map(|i| !i.already_imported).collect();
+                    self.lutris_modal = Some(LutrisImportModalState {
+                        loading: false,
+                        items,
+                        selected,
+                        prefix_mode: PrefixImportMode::InPlace,
+                    });
+                }
             }
         }
     }
@@ -550,12 +585,17 @@ impl TelekinesisApp {
             ui.add_space(8.0);
         }
 
-        ui.label(
-            RichText::new(&game.title)
-                .size(theme::FONT_TITLE)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&game.title)
+                    .size(theme::FONT_TITLE)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            if game.platform == GamePlatform::LinuxNative {
+                widgets::status_pill(ui, "Native", theme::BADGE_OK_BG, theme::BADGE_OK_FG);
+            }
+        });
         ui.label(
             RichText::new(format!(
                 "v{} · AppID {}",
@@ -614,73 +654,79 @@ impl TelekinesisApp {
             }
         }
 
-        ui.add_space(10.0);
-        Frame::new()
-            .fill(theme::INSET_BG)
-            .corner_radius(theme::RADIUS_INSET)
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("RUNTIME & FSR 4")
-                            .size(11.0)
-                            .strong()
-                            .color(theme::TEXT_FAINT),
-                    );
-                    ui.add_space(6.0);
-                    let mut changed = false;
-                    egui::ComboBox::from_id_salt("insp_runner")
-                        .selected_text(&game.runner_id)
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for r in &self.runners {
-                                if ui
-                                    .selectable_value(
-                                        &mut game.runner_id,
-                                        r.runner_id.clone(),
-                                        format!("{} ({})", r.kind.as_str(), r.version),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-
-                    let mut fsr4_on = game.fsr4_mode != Fsr4Mode::Off;
-                    if widgets::toggle_switch(ui, &mut fsr4_on, "FSR 4 Upgrade").clicked() {
-                        game.fsr4_mode = if fsr4_on {
-                            Fsr4Mode::Rdna4
-                        } else {
-                            Fsr4Mode::Off
-                        };
-                        changed = true;
-                    }
-                    if fsr4_on {
-                        egui::ComboBox::from_id_salt("insp_fsr4_arch")
-                            .selected_text(game.fsr4_mode.as_str())
+        if game.platform == GamePlatform::WindowsProton {
+            ui.add_space(10.0);
+            Frame::new()
+                .fill(theme::INSET_BG)
+                .corner_radius(theme::RADIUS_INSET)
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("RUNTIME & FSR 4")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.add_space(6.0);
+                        let mut changed = false;
+                        egui::ComboBox::from_id_salt("insp_runner")
+                            .selected_text(&game.runner_id)
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
-                                for m in [Fsr4Mode::Rdna4, Fsr4Mode::Rdna3] {
+                                for r in &self.runners {
                                     if ui
-                                        .selectable_value(&mut game.fsr4_mode, m, m.as_str())
+                                        .selectable_value(
+                                            &mut game.runner_id,
+                                            r.runner_id.clone(),
+                                            format!("{} ({})", r.kind.as_str(), r.version),
+                                        )
                                         .changed()
                                     {
                                         changed = true;
                                     }
                                 }
                             });
-                        if widgets::toggle_switch(ui, &mut game.fsr4_indicator, "FSR 4 Indicator")
-                            .clicked()
-                        {
+
+                        let mut fsr4_on = game.fsr4_mode != Fsr4Mode::Off;
+                        if widgets::toggle_switch(ui, &mut fsr4_on, "FSR 4 Upgrade").clicked() {
+                            game.fsr4_mode = if fsr4_on {
+                                Fsr4Mode::Rdna4
+                            } else {
+                                Fsr4Mode::Off
+                            };
                             changed = true;
                         }
-                    }
-                    if changed {
-                        self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
-                    }
+                        if fsr4_on {
+                            egui::ComboBox::from_id_salt("insp_fsr4_arch")
+                                .selected_text(game.fsr4_mode.as_str())
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for m in [Fsr4Mode::Rdna4, Fsr4Mode::Rdna3] {
+                                        if ui
+                                            .selectable_value(&mut game.fsr4_mode, m, m.as_str())
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            if widgets::toggle_switch(
+                                ui,
+                                &mut game.fsr4_indicator,
+                                "FSR 4 Indicator",
+                            )
+                            .clicked()
+                            {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+                        }
+                    });
                 });
-            });
+        }
 
         ui.add_space(10.0);
         Frame::new()
@@ -690,12 +736,12 @@ impl TelekinesisApp {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("GAMESCOPE & MANGOHUD")
+                        RichText::new("GAMESCOPE, MANGOHUD & LAUNCH")
                             .size(11.0)
                             .strong()
                             .color(theme::TEXT_FAINT),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let mut changed = false;
                     if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope")
                         .clicked()
@@ -710,6 +756,37 @@ impl TelekinesisApp {
                     if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked()
                     {
                         changed = true;
+                    }
+                    if widgets::toggle_switch(ui, &mut game.gamemode_enabled, "GameMode").clicked()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Launch Arguments")
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    if ui
+                        .add_sized(
+                            vec2(ui.available_width(), 28.0),
+                            egui::TextEdit::singleline(&mut game.launch_args)
+                                .hint_text("--arg1 --arg2"),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if !game.env_vars.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Environment Variables: {}",
+                                game.env_vars.len()
+                            ))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                        );
                     }
                     if changed {
                         self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
@@ -754,38 +831,40 @@ impl TelekinesisApp {
                 });
         }
 
-        ui.add_space(10.0);
-        let deps = self
-            .deps_cache
-            .get(&game.game_id)
-            .cloned()
-            .unwrap_or_default();
-        Frame::new()
-            .fill(theme::INSET_BG)
-            .corner_radius(theme::RADIUS_INSET)
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Dependencies")
-                                .size(theme::FONT_SECTION)
-                                .strong()
-                                .color(theme::TEXT_SECTION),
-                        );
-                        ui.label(
-                            RichText::new(format!("{} installed", deps.len()))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::secondary_button(ui, None, "Manage", None, 26.0).clicked() {
-                            self.deps_modal_game_id = Some(game.game_id.clone());
-                        }
+        if game.platform == GamePlatform::WindowsProton {
+            ui.add_space(10.0);
+            let deps = self
+                .deps_cache
+                .get(&game.game_id)
+                .cloned()
+                .unwrap_or_default();
+            Frame::new()
+                .fill(theme::INSET_BG)
+                .corner_radius(theme::RADIUS_INSET)
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Dependencies")
+                                    .size(theme::FONT_SECTION)
+                                    .strong()
+                                    .color(theme::TEXT_SECTION),
+                            );
+                            ui.label(
+                                RichText::new(format!("{} installed", deps.len()))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::secondary_button(ui, None, "Manage", None, 26.0).clicked() {
+                                self.deps_modal_game_id = Some(game.game_id.clone());
+                            }
+                        });
                     });
                 });
-            });
+        }
 
         ui.add_space(10.0);
         let snaps = self
@@ -937,44 +1016,22 @@ impl TelekinesisApp {
                                     self.filter_popover_open = !self.filter_popover_open;
                                 }
 
-                                // Grid / List segmented toggle (64x32px container with 1px #2e3036 border)
-                                Frame::new()
-                                    .fill(theme::CARD_BG)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(theme::RADIUS_CONTROL)
-                                    .inner_margin(Margin::ZERO)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 0.0;
-                                            if widgets::icon_button(
-                                                ui,
-                                                vec2(32.0, 32.0),
-                                                self.view_mode == ViewMode::Grid,
-                                                "Grid View",
-                                                icons::SQUARES_FOUR,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.view_mode = ViewMode::Grid;
-                                            }
-                                            if widgets::icon_button(
-                                                ui,
-                                                vec2(32.0, 32.0),
-                                                self.view_mode == ViewMode::List,
-                                                "List View",
-                                                icons::LIST_BULLETS,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.view_mode = ViewMode::List;
-                                            }
-                                        });
-                                    });
+                                // Single-container 68x32px List / Grid segmented toggle
+                                let (list_resp, grid_resp) = widgets::segmented_view_toggle(
+                                    ui,
+                                    self.view_mode == ViewMode::Grid,
+                                );
+                                if list_resp.clicked() {
+                                    self.view_mode = ViewMode::List;
+                                }
+                                if grid_resp.clicked() {
+                                    self.view_mode = ViewMode::Grid;
+                                }
 
                                 widgets::pill_search_bar(
                                     ui,
                                     &mut self.search_query,
-                                    220.0,
+                                    240.0,
                                     "Search library",
                                 );
                             });
@@ -1123,6 +1180,22 @@ impl TelekinesisApp {
                                 &mut self.filter.installing_only,
                                 "Installing Only",
                             );
+                            #[cfg(target_os = "linux")]
+                            {
+                                ui.separator();
+                                if widgets::secondary_button(
+                                    ui,
+                                    Some(icons::DOWNLOAD_SIMPLE),
+                                    "Import from Lutris",
+                                    Some(192.0),
+                                    28.0,
+                                )
+                                .clicked()
+                                {
+                                    self.filter_popover_open = false;
+                                    self.open_lutris_import_modal();
+                                }
+                            }
                         });
                 });
         }
@@ -1652,7 +1725,16 @@ impl TelekinesisApp {
                                             &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
                                         );
 
-                                    ui.add_space(12.0);
+                                    ui.add_space(14.0);
+                                    ui.painter().line_segment(
+                                        [
+                                            pos2(ui.min_rect().min.x, ui.cursor().min.y),
+                                            pos2(ui.min_rect().min.x + full_w, ui.cursor().min.y),
+                                        ],
+                                        Stroke::new(1.0_f32, theme::BORDER),
+                                    );
+                                    ui.add_space(14.0);
+
                                     widgets::disclosure_row(
                                         ui,
                                         &mut self.perf_details_open,
@@ -1684,38 +1766,65 @@ impl TelekinesisApp {
                                         );
                                     }
 
-                                    ui.add_space(12.0);
+                                    ui.add_space(14.0);
+                                    ui.painter().line_segment(
+                                        [
+                                            pos2(ui.min_rect().min.x, ui.cursor().min.y),
+                                            pos2(ui.min_rect().min.x + full_w, ui.cursor().min.y),
+                                        ],
+                                        Stroke::new(1.0_f32, theme::BORDER),
+                                    );
+                                    ui.add_space(14.0);
+
                                     let mut changed = false;
-                                    ui.horizontal(|ui| {
-                                        ui.label("Max Download (MB/s):");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.max_dl_mbps_buf)
-                                                    .speed(0.5)
-                                                    .range(0.0..=1000.0),
-                                            )
-                                            .changed()
-                                        {
-                                            self.settings.max_download_kbps =
-                                                (self.max_dl_mbps_buf * 1024.0) as u64;
-                                            changed = true;
-                                        }
+                                    widgets::form_row(ui, "Max Download (MB/s)", |ui| {
+                                        Frame::new()
+                                            .fill(theme::INSET_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add_sized(
+                                                        vec2(68.0, 28.0),
+                                                        egui::DragValue::new(
+                                                            &mut self.max_dl_mbps_buf,
+                                                        )
+                                                        .speed(0.5)
+                                                        .range(0.0..=1000.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.settings.max_download_kbps =
+                                                        (self.max_dl_mbps_buf * 1024.0) as u64;
+                                                    changed = true;
+                                                }
+                                            });
                                     });
-                                    ui.horizontal(|ui| {
-                                        ui.label("Max Upload (MB/s):");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.max_ul_mbps_buf)
-                                                    .speed(0.5)
-                                                    .range(0.0..=1000.0),
-                                            )
-                                            .changed()
-                                        {
-                                            self.settings.max_upload_kbps =
-                                                (self.max_ul_mbps_buf * 1024.0) as u64;
-                                            changed = true;
-                                        }
+                                    ui.add_space(6.0);
+                                    widgets::form_row(ui, "Max Upload (MB/s)", |ui| {
+                                        Frame::new()
+                                            .fill(theme::INSET_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add_sized(
+                                                        vec2(68.0, 28.0),
+                                                        egui::DragValue::new(
+                                                            &mut self.max_ul_mbps_buf,
+                                                        )
+                                                        .speed(0.5)
+                                                        .range(0.0..=1000.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.settings.max_upload_kbps =
+                                                        (self.max_ul_mbps_buf * 1024.0) as u64;
+                                                    changed = true;
+                                                }
+                                            });
                                     });
+                                    ui.add_space(6.0);
                                     if widgets::toggle_switch(
                                         ui,
                                         &mut self.settings.opt_in_seeding,
@@ -1725,17 +1834,24 @@ impl TelekinesisApp {
                                     {
                                         changed = true;
                                     }
-                                    ui.horizontal(|ui| {
-                                        ui.label("Stop-at-Ratio Cap:");
-                                        changed |= ui
-                                            .add(
-                                                egui::DragValue::new(
-                                                    &mut self.settings.seed_ratio_cap,
-                                                )
-                                                .speed(0.1)
-                                                .range(0.0..=10.0),
-                                            )
-                                            .changed();
+                                    ui.add_space(6.0);
+                                    widgets::form_row(ui, "Stop-at-Ratio Cap", |ui| {
+                                        Frame::new()
+                                            .fill(theme::INSET_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .show(ui, |ui| {
+                                                changed |= ui
+                                                    .add_sized(
+                                                        vec2(68.0, 28.0),
+                                                        egui::DragValue::new(
+                                                            &mut self.settings.seed_ratio_cap,
+                                                        )
+                                                        .speed(0.1)
+                                                        .range(0.0..=10.0),
+                                                    )
+                                                    .changed();
+                                            });
                                     });
                                     if changed {
                                         self.send_cmd(BackendCommand::SaveSettings(
@@ -1743,12 +1859,20 @@ impl TelekinesisApp {
                                         ));
                                     }
 
-                                    ui.add_space(16.0);
+                                    ui.add_space(14.0);
+                                    ui.painter().line_segment(
+                                        [
+                                            pos2(ui.min_rect().min.x, ui.cursor().min.y),
+                                            pos2(ui.min_rect().min.x + full_w, ui.cursor().min.y),
+                                        ],
+                                        Stroke::new(1.0_f32, theme::BORDER),
+                                    );
+                                    ui.add_space(14.0);
                                     ui.label(
-                                        RichText::new("Storage")
-                                            .size(theme::FONT_SECTION)
+                                        RichText::new("STORAGE")
+                                            .size(11.0)
                                             .strong()
-                                            .color(theme::TEXT_SECTION),
+                                            .color(theme::TEXT_FAINT),
                                     );
                                     ui.add_space(6.0);
                                     for d in &self.drives {
@@ -2106,23 +2230,23 @@ impl TelekinesisApp {
                             StrokeKind::Inside,
                         );
                         p.text(
-                            pos2(rect.min.x + 14.0, rect.min.y + 14.0),
+                            pos2(rect.min.x + 16.0, rect.min.y + 14.0),
                             Align2::LEFT_TOP,
                             cat.label(),
                             FontId::proportional(11.5),
                             theme::TEXT_BODY,
                         );
                         p.text(
-                            pos2(rect.min.x + 14.0, rect.min.y + 32.0),
+                            pos2(rect.min.x + 16.0, rect.min.y + 32.0),
                             Align2::LEFT_TOP,
                             format_bytes(bytes),
                             FontId::proportional(14.0),
                             theme::TEXT_PRIMARY,
                         );
-                        // 3px rounded pill inset 14px from L/R edges and 6px above bottom border
+                        // 3px rounded pill aligned to 16px L/R inner_rect, 8px above bottom border
                         let bar = Rect::from_min_max(
-                            pos2(rect.min.x + 14.0, rect.max.y - 9.0),
-                            pos2(rect.max.x - 14.0, rect.max.y - 6.0),
+                            pos2(rect.min.x + 16.0, rect.max.y - 11.0),
+                            pos2(rect.max.x - 16.0, rect.max.y - 8.0),
                         );
                         p.rect_filled(bar, CornerRadius::same(2), accent);
 
@@ -2222,25 +2346,27 @@ impl TelekinesisApp {
                                 ui.set_width(inner_w);
                                 ui.set_min_height(240.0);
 
-                                // Header: colored dot + title (16px Bold) + size (14px muted) + Remove all pill
+                                // Header: 8x8 dot + 10px gap + title (16px SemiBold) + 8px gap + size (13px muted)
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
                                     let (dot_r, _) =
-                                        ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
+                                        ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                                     ui.painter().circle_filled(
                                         dot_r.center(),
-                                        5.0,
+                                        4.0,
                                         selected_accent,
                                     );
+                                    ui.add_space(10.0);
                                     ui.label(
                                         RichText::new(self.storage_cat.label())
                                             .size(16.0)
                                             .strong()
                                             .color(theme::TEXT_PRIMARY),
                                     );
-                                    ui.add_space(6.0);
+                                    ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(format_bytes(selected_bytes))
-                                            .size(14.0)
+                                            .size(13.0)
                                             .color(theme::TEXT_MUTED),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3023,6 +3149,179 @@ impl TelekinesisApp {
             self.deps_modal_game_id = None;
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn render_lutris_modal(&mut self, ctx: &egui::Context) {
+        let Some(ref mut modal) = self.lutris_modal else {
+            return;
+        };
+        let mut close_modal = false;
+        let mut import_items: Option<(Vec<LutrisDiscoveredGame>, PrefixImportMode)> = None;
+
+        egui::Window::new("Import from Lutris")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(560.0, 440.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::CARD_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CARD)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Import from Lutris")
+                            .size(theme::FONT_TITLE)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
+                            .clicked()
+                        {
+                            close_modal = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Wine games use Telekinesis Proton-CachyOS; native Linux games run directly.")
+                        .size(12.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if ui
+                        .selectable_label(
+                            modal.prefix_mode == PrefixImportMode::InPlace,
+                            "Use Lutris prefix in-place",
+                        )
+                        .clicked()
+                    {
+                        modal.prefix_mode = PrefixImportMode::InPlace;
+                    }
+                    if ui
+                        .selectable_label(
+                            modal.prefix_mode == PrefixImportMode::CloneReflink,
+                            "Clone prefix via reflink",
+                        )
+                        .clicked()
+                    {
+                        modal.prefix_mode = PrefixImportMode::CloneReflink;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::secondary_button(ui, None, "Select All", None, 28.0).clicked() {
+                            modal.selected.fill(true);
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                ScrollArea::vertical()
+                    .id_salt("lutris_import_list")
+                    .max_height(250.0)
+                    .show(ui, |ui| {
+                        if modal.loading {
+                            ui.label(
+                                RichText::new("Scanning Lutris database...")
+                                    .size(theme::FONT_BODY)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        } else if modal.items.is_empty() {
+                            ui.label(
+                                RichText::new("No installed Wine or Linux games found in Lutris.")
+                                    .size(theme::FONT_BODY)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        } else {
+                            for (idx, item) in modal.items.iter().enumerate() {
+                                let sel = modal.selected.get_mut(idx);
+                                Frame::new()
+                                    .fill(theme::INSET_BG)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(theme::RADIUS_CONTROL)
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if let Some(checked) = sel {
+                                                widgets::checkbox(ui, checked, &item.name);
+                                            }
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    widgets::status_pill(
+                                                        ui,
+                                                        item.platform.label(),
+                                                        if item.platform == GamePlatform::LinuxNative
+                                                        {
+                                                            theme::BADGE_OK_BG
+                                                        } else {
+                                                            theme::GOLD_TINT_BG
+                                                        },
+                                                        if item.platform == GamePlatform::LinuxNative
+                                                        {
+                                                            theme::BADGE_OK_FG
+                                                        } else {
+                                                            theme::ACCENT_TELEMETRY
+                                                        },
+                                                    );
+                                                    let meta_cnt = item.env_vars.len()
+                                                        + item.dll_overrides.len();
+                                                    if meta_cnt > 0 {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{meta_cnt} env/overrides"
+                                                            ))
+                                                            .size(11.0)
+                                                            .color(theme::TEXT_MUTED),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let chosen: Vec<LutrisDiscoveredGame> = modal
+                        .items
+                        .iter()
+                        .zip(modal.selected.iter())
+                        .filter(|&(_, &ok)| ok)
+                        .map(|(item, _)| item.clone())
+                        .collect();
+                    if widgets::primary_button(
+                        ui,
+                        Some(icons::CHECK),
+                        &format!("Import Selected ({})", chosen.len()),
+                        None,
+                        32.0,
+                    )
+                    .clicked()
+                        && !chosen.is_empty()
+                    {
+                        import_items = Some((chosen, modal.prefix_mode));
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if let Some((items, prefix_mode)) = import_items {
+            self.send_cmd(BackendCommand::ImportLutrisGames { items, prefix_mode });
+        }
+        if close_modal {
+            self.lutris_modal = None;
+        }
+    }
 }
 
 impl eframe::App for TelekinesisApp {
@@ -3065,6 +3364,8 @@ impl eframe::App for TelekinesisApp {
 
         self.render_preflight_modal(&ctx);
         self.render_deps_modal(&ctx);
+        #[cfg(target_os = "linux")]
+        self.render_lutris_modal(&ctx);
         self.handle_screenshot_hook(&ctx);
     }
 }

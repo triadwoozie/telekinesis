@@ -347,6 +347,19 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 "Manage the shared CoW base template prefix and desktop launcher shortcuts.",
                             );
 
+                            // 5b. LIBRARY & IMPORTS (Linux Lutris Importer)
+                            #[cfg(target_os = "linux")]
+                            {
+                                section_label(ui, "LIBRARY & IMPORTS");
+                                if outline_pill_button(ui, "Import from Lutris").clicked() {
+                                    app.open_lutris_import_modal();
+                                }
+                                helper_caption(
+                                    ui,
+                                    "Import installed Wine and native Linux games, env vars, and DLL overrides from Lutris.",
+                                );
+                            }
+
                             // 6. BITTORRENT & SEEDING
                             section_label(ui, "BITTORRENT & SEEDING");
                             ui.horizontal(|ui| {

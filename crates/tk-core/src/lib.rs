@@ -1,7 +1,10 @@
 pub mod classifier;
 pub mod db;
+pub mod detect;
 pub mod error;
 pub mod hash;
+#[cfg(target_os = "linux")]
+pub mod lutris;
 pub mod models;
 pub mod paths;
 pub mod pe;

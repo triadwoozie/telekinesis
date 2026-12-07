@@ -51,7 +51,7 @@ pub fn primary_button(
     } else {
         0.0
     };
-    let natural_w = 12.0 * 2.0 + icon_w + text_galley.size().x;
+    let natural_w = PAD_X * 2.0 + icon_w + text_galley.size().x;
     let final_w = width.unwrap_or(natural_w);
 
     let (rect, resp) = ui.allocate_exact_size(vec2(final_w, height), Sense::click());
@@ -102,7 +102,7 @@ pub fn secondary_button(
     } else {
         0.0
     };
-    let natural_w = 12.0 * 2.0 + icon_w + text_galley.size().x;
+    let natural_w = PAD_X * 2.0 + icon_w + text_galley.size().x;
     let final_w = width.unwrap_or(natural_w);
 
     let (rect, resp) = ui.allocate_exact_size(vec2(final_w, height), Sense::click());
@@ -236,6 +236,112 @@ pub fn icon_button(ui: &mut Ui, size: Vec2, active: bool, tooltip: &str, glyph: 
     };
     icons::paint_glyph(p, rect.center(), glyph, 14.0, fg);
     resp.on_hover_text(tooltip)
+}
+
+/// Single-container 68x32px List/Grid segmented toggle with asymmetric active rounding.
+pub fn segmented_view_toggle(ui: &mut Ui, is_grid: bool) -> (Response, Response) {
+    let (rect, _) = ui.allocate_exact_size(vec2(68.0, 32.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS_CONTROL, theme::CARD_BG);
+
+    let left_rect = Rect::from_min_max(rect.min, pos2(rect.center().x, rect.max.y));
+    let right_rect = Rect::from_min_max(pos2(rect.center().x, rect.min.y), rect.max);
+
+    let left_resp = ui.interact(left_rect, ui.id().with("seg_list"), Sense::click());
+    let right_resp = ui.interact(right_rect, ui.id().with("seg_grid"), Sense::click());
+
+    if !is_grid || left_resp.hovered() {
+        p.rect_filled(
+            left_rect.shrink(1.0),
+            CornerRadius {
+                nw: 7,
+                sw: 7,
+                ne: 0,
+                se: 0,
+            },
+            if !is_grid {
+                theme::CONTROL_BG
+            } else {
+                theme::CONTROL_HOVER
+            },
+        );
+    }
+    if is_grid || right_resp.hovered() {
+        p.rect_filled(
+            right_rect.shrink(1.0),
+            CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: 7,
+                se: 7,
+            },
+            if is_grid {
+                theme::CONTROL_BG
+            } else {
+                theme::CONTROL_HOVER
+            },
+        );
+    }
+
+    p.line_segment(
+        [
+            pos2(rect.center().x, rect.min.y + 1.0),
+            pos2(rect.center().x, rect.max.y - 1.0),
+        ],
+        Stroke::new(1.0_f32, theme::BORDER),
+    );
+    p.rect_stroke(
+        rect,
+        theme::RADIUS_CONTROL,
+        Stroke::new(1.0_f32, theme::BORDER),
+        StrokeKind::Inside,
+    );
+
+    icons::paint_glyph(
+        p,
+        left_rect.center(),
+        icons::LIST_BULLETS,
+        14.0,
+        if !is_grid {
+            theme::ACCENT_TELEMETRY
+        } else {
+            theme::TEXT_BODY
+        },
+    );
+    icons::paint_glyph(
+        p,
+        right_rect.center(),
+        icons::SQUARES_FOUR,
+        14.0,
+        if is_grid {
+            theme::ACCENT_TELEMETRY
+        } else {
+            theme::TEXT_BODY
+        },
+    );
+
+    (
+        left_resp.on_hover_text("List View"),
+        right_resp.on_hover_text("Grid View"),
+    )
+}
+
+pub fn form_row(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui)) {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(w, 34.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT_BODY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                add_control(ui);
+            });
+        },
+    );
 }
 
 pub fn circle_caption_button(ui: &mut Ui, glyph: &str, is_close: bool, tooltip: &str) -> Response {

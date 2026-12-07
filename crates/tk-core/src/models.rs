@@ -161,6 +161,36 @@ impl Fsr4Mode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GamePlatform {
+    #[default]
+    WindowsProton,
+    LinuxNative,
+}
+
+impl GamePlatform {
+    pub fn to_db(self) -> &'static str {
+        match self {
+            Self::WindowsProton => "windows_proton",
+            Self::LinuxNative => "linux_native",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "linux_native" => Self::LinuxNative,
+            _ => Self::WindowsProton,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WindowsProton => "Windows · Proton-CachyOS",
+            Self::LinuxNative => "Native Linux",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub game_id: String,
@@ -183,6 +213,20 @@ pub struct GameEntry {
     pub last_played_at: Option<i64>,
     pub file_version: Option<String>,
     pub is_running: bool,
+    #[serde(default)]
+    pub platform: GamePlatform,
+    #[serde(default)]
+    pub launch_args: String,
+    #[serde(default)]
+    pub env_vars: Vec<(String, String)>,
+    #[serde(default)]
+    pub gamemode_enabled: bool,
+    #[serde(default)]
+    pub ld_preload: Option<String>,
+    #[serde(default)]
+    pub ld_library_path: Option<String>,
+    #[serde(default)]
+    pub lutris_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

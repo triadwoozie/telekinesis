@@ -284,6 +284,13 @@ mod tests {
             last_played_at: last_played,
             file_version: None,
             is_running: false,
+            platform: tk_core::GamePlatform::WindowsProton,
+            launch_args: String::new(),
+            env_vars: Vec::new(),
+            gamemode_enabled: false,
+            ld_preload: None,
+            ld_library_path: None,
+            lutris_slug: None,
         }
     }
 

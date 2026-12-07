@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tk_core::{Fsr4Mode, GameEntry, RunnerEntry};
+use tk_core::{Fsr4Mode, GameEntry, GamePlatform, RunnerEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
@@ -35,7 +35,57 @@ pub fn build_game_launch_plan(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let mut envs = Vec::new();
+        if game.platform == GamePlatform::LinuxNative {
+            let mut envs = game.env_vars.clone();
+            if game.mangohud_enabled && !game.mangohud_config.trim().is_empty() {
+                envs.push((
+                    "MANGOHUD_CONFIG".to_string(),
+                    game.mangohud_config.trim().to_string(),
+                ));
+            }
+            if let Some(preload) = game.ld_preload.as_deref().filter(|s| !s.trim().is_empty()) {
+                envs.push(("LD_PRELOAD".to_string(), preload.trim().to_string()));
+            }
+            if let Some(lib_path) = game
+                .ld_library_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                envs.push(("LD_LIBRARY_PATH".to_string(), lib_path.trim().to_string()));
+            }
+
+            let mut chain = Vec::new();
+            if game.gamescope_enabled {
+                chain.push("gamescope".to_string());
+                for tok in game.gamescope_args.split_whitespace() {
+                    chain.push(tok.to_string());
+                }
+                if game.mangohud_enabled {
+                    chain.push("--mangoapp".to_string());
+                }
+                chain.push("--".to_string());
+            } else if game.mangohud_enabled {
+                chain.push("mangohud".to_string());
+            }
+            if game.gamemode_enabled {
+                chain.push("gamemoderun".to_string());
+            }
+            chain.push(game.exe_path.to_string_lossy().to_string());
+            for tok in game.launch_args.split_whitespace() {
+                chain.push(tok.to_string());
+            }
+            chain.extend(extra_args.iter().cloned());
+
+            let program = chain.remove(0);
+            return LaunchPlan {
+                program,
+                args: chain,
+                envs,
+                working_dir,
+            };
+        }
+
+        let mut envs = game.env_vars.clone();
         envs.push((
             "WINEPREFIX".to_string(),
             game.prefix_path.join("pfx").to_string_lossy().to_string(),
@@ -87,8 +137,14 @@ pub fn build_game_launch_plan(
         if game.mangohud_enabled {
             chain.push("mangohud".to_string());
         }
+        if game.gamemode_enabled {
+            chain.push("gamemoderun".to_string());
+        }
         chain.push("umu-run".to_string());
         chain.push(game.exe_path.to_string_lossy().to_string());
+        for tok in game.launch_args.split_whitespace() {
+            chain.push(tok.to_string());
+        }
         chain.extend(extra_args.iter().cloned());
 
         let program = chain.remove(0);

@@ -55,6 +55,13 @@ fn linux_launch_plan_assembles_gamescope_mangohud_and_fsr4_envs() {
         last_played_at: None,
         file_version: None,
         is_running: false,
+        platform: tk_core::GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
     };
 
     let runner = RunnerEntry {
@@ -120,4 +127,75 @@ fn build_snapshot_create_and_restore_round_trip() {
 
     let restored = std::fs::read(install_dir.join("game.exe")).unwrap();
     assert_eq!(restored, b"v1.0");
+}
+
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn linux_native_launch_plan_bypasses_proton_and_uses_mangoapp() {
+    let game = GameEntry {
+        game_id: "lutris-celeste".to_string(),
+        title: "Celeste".to_string(),
+        exe_path: PathBuf::from("/games/celeste/Celeste.bin.x86_64"),
+        install_dir: PathBuf::from("/games/celeste"),
+        prefix_path: PathBuf::new(),
+        steam_app_id: None,
+        cover_path: None,
+        hero_path: None,
+        runner_id: String::new(),
+        fsr4_mode: Fsr4Mode::Off,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: true,
+        gamescope_args: "-f -W 1920 -H 1080".to_string(),
+        mangohud_enabled: true,
+        mangohud_config: "fps,cpu_temp".to_string(),
+        playtime_seconds: 0,
+        last_played_at: None,
+        file_version: None,
+        is_running: false,
+        platform: tk_core::GamePlatform::LinuxNative,
+        launch_args: "--windowed".to_string(),
+        env_vars: vec![("SDL_VIDEODRIVER".to_string(), "wayland".to_string())],
+        gamemode_enabled: true,
+        ld_preload: Some("/usr/lib/libcustom.so".to_string()),
+        ld_library_path: Some("/games/celeste/lib".to_string()),
+        lutris_slug: Some("celeste".to_string()),
+    };
+
+    let plan = build_game_launch_plan(&game, None, &["--extra".to_string()]);
+    assert_eq!(plan.program, "gamescope");
+    assert_eq!(
+        plan.args,
+        vec![
+            "-f",
+            "-W",
+            "1920",
+            "-H",
+            "1080",
+            "--mangoapp",
+            "--",
+            "gamemoderun",
+            "/games/celeste/Celeste.bin.x86_64",
+            "--windowed",
+            "--extra",
+        ]
+    );
+    assert!(
+        !plan
+            .envs
+            .iter()
+            .any(|(k, _)| k == "WINEPREFIX" || k.starts_with("PROTON"))
+    );
+    assert!(plan.envs.contains(&(
+        "LD_PRELOAD".to_string(),
+        "/usr/lib/libcustom.so".to_string()
+    )));
+    assert!(plan.envs.contains(&(
+        "LD_LIBRARY_PATH".to_string(),
+        "/games/celeste/lib".to_string()
+    )));
+    assert!(
+        plan.envs
+            .contains(&("SDL_VIDEODRIVER".to_string(), "wayland".to_string()))
+    );
 }

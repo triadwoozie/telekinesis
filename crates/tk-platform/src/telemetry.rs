@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use sysinfo::{Disks, ProcessRefreshKind, RefreshKind, System};
-use tk_core::{DriveSpaceInfo, GameEntry};
+use tk_core::{DriveSpaceInfo, GameEntry, GamePlatform};
 
 /// Polls live processes via `sysinfo::System` (native `.exe` on Windows, `/proc/<pid>/cmdline`
 /// under Wine/Proton on Linux) and returns the `game_id`s currently running.
@@ -17,8 +17,21 @@ pub fn detect_running_game_ids(sys: &mut System, games: &[GameEntry]) -> HashSet
             .collect::<Vec<_>>()
             .join(" ");
         let proc_name = proc_info.name().to_string_lossy().to_ascii_lowercase();
+        let proc_exe = proc_info
+            .exe()
+            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
 
         for game in games {
+            if game.platform == GamePlatform::LinuxNative
+                && let Some(ref pe) = proc_exe
+            {
+                let game_exe =
+                    std::fs::canonicalize(&game.exe_path).unwrap_or_else(|_| game.exe_path.clone());
+                if *pe == game_exe {
+                    running.insert(game.game_id.clone());
+                    continue;
+                }
+            }
             let exe_name = game
                 .exe_path
                 .file_name()

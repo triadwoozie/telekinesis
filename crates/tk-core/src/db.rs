@@ -1,7 +1,7 @@
 use crate::error::CoreError;
 use crate::models::{
-    DependencyKind, Fsr4Mode, GameEntry, GameSnapshot, InstallJob, InstallStage, PrefixDependency,
-    RunnerEntry, RunnerKind, Settings,
+    DependencyKind, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot, InstallJob, InstallStage,
+    PrefixDependency, RunnerEntry, RunnerKind, Settings,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -106,8 +106,49 @@ impl Database {
                 is_active INTEGER NOT NULL DEFAULT 0,
                 is_previous INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS launch_configs (
+                game_id TEXT PRIMARY KEY REFERENCES games(game_id) ON DELETE CASCADE,
+                platform TEXT NOT NULL DEFAULT 'windows_proton',
+                gamemode INTEGER NOT NULL DEFAULT 0,
+                ld_preload TEXT,
+                ld_library_path TEXT
+            );
             "#,
         )?;
+
+        for (col, decl) in [
+            ("platform", "TEXT NOT NULL DEFAULT 'windows_proton'"),
+            ("launch_args", "TEXT NOT NULL DEFAULT ''"),
+            ("env_vars_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("gamemode", "INTEGER NOT NULL DEFAULT 0"),
+            ("ld_preload", "TEXT"),
+            ("ld_library_path", "TEXT"),
+            ("lutris_slug", "TEXT"),
+        ] {
+            self.ensure_column("games", col, decl)?;
+        }
+        for (col, decl) in [
+            ("platform", "TEXT NOT NULL DEFAULT 'windows_proton'"),
+            ("gamemode", "INTEGER NOT NULL DEFAULT 0"),
+            ("ld_preload", "TEXT"),
+            ("ld_library_path", "TEXT"),
+        ] {
+            self.ensure_column("launch_configs", col, decl)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_column(&self, table: &str, col: &str, decl: &str) -> Result<(), CoreError> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let exists = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == col);
+        if !exists {
+            self.conn
+                .execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"), [])?;
+        }
         Ok(())
     }
 
@@ -218,14 +259,19 @@ impl Database {
     }
 
     pub fn upsert_game(&self, game: &GameEntry) -> Result<(), CoreError> {
+        let env_json = serde_json::to_string(&game.env_vars)?;
         self.conn.execute(
             r#"
             INSERT INTO games (
                 game_id, title, exe_path, install_dir, prefix_path, steam_app_id,
                 cover_path, hero_path, runner_id, fsr4_mode, fsr4_indicator, mlfg_upgrade,
                 gamescope_enabled, gamescope_args, mangohud_enabled, mangohud_config,
-                playtime_seconds, last_played_at, file_version
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                playtime_seconds, last_played_at, file_version,
+                platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path, lutris_slug
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+            )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
                 exe_path = excluded.exe_path,
@@ -244,7 +290,14 @@ impl Database {
                 mangohud_config = excluded.mangohud_config,
                 playtime_seconds = excluded.playtime_seconds,
                 last_played_at = excluded.last_played_at,
-                file_version = excluded.file_version
+                file_version = excluded.file_version,
+                platform = excluded.platform,
+                launch_args = excluded.launch_args,
+                env_vars_json = excluded.env_vars_json,
+                gamemode = excluded.gamemode,
+                ld_preload = excluded.ld_preload,
+                ld_library_path = excluded.ld_library_path,
+                lutris_slug = excluded.lutris_slug
             "#,
             params![
                 game.game_id,
@@ -266,6 +319,31 @@ impl Database {
                 game.playtime_seconds as i64,
                 game.last_played_at,
                 game.file_version,
+                game.platform.to_db(),
+                game.launch_args,
+                env_json,
+                i64::from(game.gamemode_enabled),
+                game.ld_preload,
+                game.ld_library_path,
+                game.lutris_slug,
+            ],
+        )?;
+        self.conn.execute(
+            r#"
+            INSERT INTO launch_configs (game_id, platform, gamemode, ld_preload, ld_library_path)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(game_id) DO UPDATE SET
+                platform = excluded.platform,
+                gamemode = excluded.gamemode,
+                ld_preload = excluded.ld_preload,
+                ld_library_path = excluded.ld_library_path
+            "#,
+            params![
+                game.game_id,
+                game.platform.to_db(),
+                i64::from(game.gamemode_enabled),
+                game.ld_preload,
+                game.ld_library_path,
             ],
         )?;
         Ok(())
@@ -281,6 +359,10 @@ impl Database {
             let hero: Option<String> = row.get("hero_path")?;
             let fsr4_s: String = row.get("fsr4_mode")?;
             let playtime: i64 = row.get("playtime_seconds")?;
+            let platform_s: String = row.get("platform")?;
+            let env_json: String = row.get("env_vars_json")?;
+            let env_vars: Vec<(String, String)> =
+                serde_json::from_str(&env_json).unwrap_or_default();
             Ok(GameEntry {
                 game_id: row.get("game_id")?,
                 title: row.get("title")?,
@@ -302,6 +384,13 @@ impl Database {
                 last_played_at: row.get("last_played_at")?,
                 file_version: row.get("file_version")?,
                 is_running: false,
+                platform: GamePlatform::from_db(&platform_s),
+                launch_args: row.get("launch_args")?,
+                env_vars,
+                gamemode_enabled: row.get::<_, i64>("gamemode")? != 0,
+                ld_preload: row.get("ld_preload")?,
+                ld_library_path: row.get("ld_library_path")?,
+                lutris_slug: row.get("lutris_slug")?,
             })
         })?;
         let mut out = Vec::new();

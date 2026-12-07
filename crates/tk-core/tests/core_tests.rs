@@ -186,6 +186,13 @@ fn sqlite_persistence_round_trips() {
         last_played_at: Some(200),
         file_version: Some("1.0.0.0".to_string()),
         is_running: false,
+        platform: tk_core::GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -204,4 +211,173 @@ fn sqlite_persistence_round_trips() {
     assert_eq!(db.list_dependencies("game-1").unwrap().len(), 1);
     db.remove_dependency(dep_id).unwrap();
     assert!(db.list_dependencies("game-1").unwrap().is_empty());
+}
+
+#[test]
+fn elf_header_and_native_binary_detection_filter_shared_libs() {
+    use tk_core::detect::{detect_primary_executable, has_elf_magic};
+
+    assert!(has_elf_magic(b"\x7fELF\x02\x01\x01\x00"));
+    assert!(!has_elf_magic(b"MZ\x90\x00"));
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let so_path = dir.path().join("libfoo.so.1");
+        std::fs::write(&so_path, b"\x7fELF_shared_lib_padding_1234567890").unwrap();
+        std::fs::set_permissions(&so_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bin_path = dir.path().join("MyNativeGame");
+        std::fs::write(&bin_path, b"\x7fELF_main_binary").unwrap();
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let detected = detect_primary_executable(dir.path()).expect("should detect ELF game");
+        assert_eq!(detected.platform, tk_core::GamePlatform::LinuxNative);
+        assert_eq!(detected.path, bin_path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lutris_importer_parses_yaml_and_pga_db_and_ignores_runners() {
+    use rusqlite::Connection;
+    use tk_core::lutris::{PrefixImportMode, convert_lutris_game, discover_lutris_in};
+
+    let tmp = tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    let games_cfg_dir = config_dir.join("games");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&games_cfg_dir).unwrap();
+
+    // Global system.yml
+    std::fs::write(
+        config_dir.join("system.yml"),
+        "system:\n  env:\n    GLOBAL_FLAG: '1'\n  gamemode: true\n",
+    )
+    .unwrap();
+
+    // Wine game YAML with wine.version (MUST be ignored!) + overrides + gamescope/mangohud
+    std::fs::write(
+        games_cfg_dir.join("elden-ring-1.yml"),
+        r#"
+game:
+  exe: /games/elden/eldenring.exe
+  args: -nohmd
+  working_dir: /games/elden
+  prefix: /prefixes/lutris-elden
+wine:
+  version: lutris-GE-Proton7-43-x86_64
+  custom_wine_path: /opt/old-wine/bin/wine
+  overrides:
+    dinput8: n,b
+system:
+  env:
+    DXVK_HUD: fps
+  mangohud: true
+  gamescope: true
+  gamescope_output_res: 2560x1440
+  gamescope_fps_limit: 120
+"#,
+    )
+    .unwrap();
+
+    // Native Linux game YAML
+    std::fs::write(
+        games_cfg_dir.join("celeste-2.yml"),
+        r#"
+game:
+  exe: /games/celeste/Celeste.bin.x86_64
+  working_dir: /games/celeste
+linux:
+  ld_preload: /usr/lib/libgamemodeauto.so.0
+  ld_library_path: /games/celeste/lib64
+system:
+  mangohud: true
+"#,
+    )
+    .unwrap();
+
+    // Populate pga.db
+    let conn = Connection::open(data_dir.join("pga.db")).unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE games (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            slug TEXT,
+            runner TEXT,
+            executable TEXT,
+            directory TEXT,
+            configpath TEXT,
+            playtime REAL,
+            lastplayed INTEGER,
+            installed INTEGER
+        );
+        INSERT INTO games (name, slug, runner, executable, directory, configpath, playtime, lastplayed, installed)
+        VALUES
+            ('Elden Ring', 'elden-ring', 'wine', '/games/elden/eldenring.exe', '/games/elden', 'elden-ring-1', 12.5, 1700000000, 1),
+            ('Celeste', 'celeste', 'linux', '/games/celeste/Celeste.bin.x86_64', '/games/celeste', 'celeste-2', 2.0, 1700000500, 1);
+        "#,
+    )
+    .unwrap();
+
+    let found = discover_lutris_in(&data_dir, &config_dir, &[]).unwrap();
+    assert_eq!(found.len(), 2);
+
+    let elden = found.iter().find(|g| g.slug == "elden-ring").unwrap();
+    assert_eq!(elden.platform, tk_core::GamePlatform::WindowsProton);
+    assert_eq!(elden.launch_args, "-nohmd");
+    assert_eq!(
+        elden.dll_overrides,
+        vec![("dinput8".to_string(), "n,b".to_string())]
+    );
+    assert!(
+        elden
+            .env_vars
+            .contains(&("DXVK_HUD".to_string(), "fps".to_string()))
+    );
+    assert!(
+        elden
+            .env_vars
+            .contains(&("GLOBAL_FLAG".to_string(), "1".to_string()))
+    );
+    assert!(elden.gamescope_enabled);
+    assert!(elden.gamescope_args.contains("-W 2560 -H 1440"));
+    assert!(elden.gamescope_args.contains("-r 120"));
+    assert!(elden.mangohud_enabled);
+    assert!(elden.gamemode_enabled);
+    assert_eq!(elden.playtime_seconds, 45000);
+
+    // Runner fields are ignored; Telekinesis assigns its default Proton-CachyOS runner
+    let entry = convert_lutris_game(
+        elden,
+        PrefixImportMode::InPlace,
+        &tmp.path().join("tk_prefixes"),
+        "Proton-CachyOS-latest",
+    )
+    .unwrap();
+    assert_eq!(entry.runner_id, "Proton-CachyOS-latest");
+    assert_eq!(entry.prefix_path, PathBuf::from("/prefixes/lutris-elden"));
+
+    let celeste = found.iter().find(|g| g.slug == "celeste").unwrap();
+    assert_eq!(celeste.platform, tk_core::GamePlatform::LinuxNative);
+    assert_eq!(
+        celeste.ld_preload.as_deref(),
+        Some("/usr/lib/libgamemodeauto.so.0")
+    );
+    assert_eq!(
+        celeste.ld_library_path.as_deref(),
+        Some("/games/celeste/lib64")
+    );
+    let celeste_entry = convert_lutris_game(
+        celeste,
+        PrefixImportMode::InPlace,
+        &tmp.path().join("tk_prefixes"),
+        "Proton-CachyOS-latest",
+    )
+    .unwrap();
+    assert_eq!(celeste_entry.runner_id, "");
+    assert_eq!(celeste_entry.fsr4_mode, Fsr4Mode::Off);
 }

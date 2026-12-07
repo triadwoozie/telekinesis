@@ -4,13 +4,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tk_core::classifier::evaluate_system_ram_cap;
+use tk_core::detect::detect_primary_executable;
 use tk_core::hash::verify_fitgirl_md5_manifest;
+#[cfg(target_os = "linux")]
+use tk_core::lutris::{
+    LutrisDiscoveredGame, PrefixImportMode, convert_lutris_game, discover_all_lutris_games,
+};
 use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
 use tk_core::steam::resolve_steam_art;
 use tk_core::{
-    AppPaths, Database, DependencyKind, DriveSpaceInfo, Fsr4Mode, GameEntry, GameSnapshot,
-    InstallJob, InstallStage, PrefixDependency, RunnerEntry, RunnerKind, Settings,
+    AppPaths, Database, DependencyKind, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform,
+    GameSnapshot, InstallJob, InstallStage, PrefixDependency, RunnerEntry, RunnerKind, Settings,
 };
 use tk_platform::defender::{DefenderStatus, check_defender_status, set_defender_exclusion};
 use tk_platform::deps::{curated_runtimes, install_dll_dependency, uninstall_dependency};
@@ -53,6 +58,7 @@ pub struct PrefixStats {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum BackendCommand {
     ResolveRepack {
         source_uri: String,
@@ -132,6 +138,13 @@ pub enum BackendCommand {
     RemoveStoragePath {
         path: PathBuf,
     },
+    #[cfg(target_os = "linux")]
+    DiscoverLutris,
+    #[cfg(target_os = "linux")]
+    ImportLutrisGames {
+        items: Vec<LutrisDiscoveredGame>,
+        prefix_mode: PrefixImportMode,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +185,8 @@ pub enum UiEvent {
         running_game_ids: HashSet<String>,
     },
     Toast(String),
+    #[cfg(target_os = "linux")]
+    LutrisDiscovered(Vec<LutrisDiscoveredGame>),
 }
 
 pub struct BackendHandle {
@@ -426,33 +441,48 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let client = http_client.clone();
                             let p = paths.clone();
                             tokio::spawn(async move {
-                                match find_primary_game_exe(&folder) {
-                                    Some((exe_path, pe_meta)) => {
+                                match detect_primary_executable(&folder) {
+                                    Some(detected) => {
+                                        let exe_path = detected.path;
+                                        let platform = detected.platform;
+                                        let pe_meta = detected.pe_metadata;
                                         let fallback_title = folder
                                             .file_name()
                                             .and_then(|n| n.to_str())
                                             .unwrap_or("Imported Game")
                                             .to_string();
-                                        let title =
-                                            pe_meta.product_name.clone().unwrap_or(fallback_title);
+                                        let title = pe_meta
+                                            .as_ref()
+                                            .and_then(|m| m.product_name.clone())
+                                            .unwrap_or(fallback_title);
                                         let game_id = format!("game-{}", unix_now());
-                                        let prefix_dir = p.prefixes_dir.join(&game_id);
-                                        let _ = prepare_prefix(&p.base_template_dir, &prefix_dir);
+                                        let prefix_dir = if platform == GamePlatform::WindowsProton
+                                        {
+                                            let d = p.prefixes_dir.join(&game_id);
+                                            let _ = prepare_prefix(&p.base_template_dir, &d);
+                                            d
+                                        } else {
+                                            PathBuf::new()
+                                        };
                                         let steam_art =
                                             resolve_steam_art(&client, &title, &p.art_dir)
                                                 .await
                                                 .ok()
                                                 .flatten();
                                         let g = db_c.lock().await;
-                                        let runner_id = g
-                                            .list_runners()
-                                            .unwrap_or_default()
-                                            .into_iter()
-                                            .find(|r| {
-                                                r.kind == RunnerKind::ProtonCachyOs && r.is_active
-                                            })
-                                            .map(|r| r.runner_id)
-                                            .unwrap_or_else(|| "Proton-CachyOS".to_string());
+                                        let runner_id = if platform == GamePlatform::WindowsProton {
+                                            g.list_runners()
+                                                .unwrap_or_default()
+                                                .into_iter()
+                                                .find(|r| {
+                                                    r.kind == RunnerKind::ProtonCachyOs
+                                                        && r.is_active
+                                                })
+                                                .map(|r| r.runner_id)
+                                                .unwrap_or_else(|| "Proton-CachyOS".to_string())
+                                        } else {
+                                            String::new()
+                                        };
                                         let game = GameEntry {
                                             game_id,
                                             title: steam_art
@@ -470,7 +500,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                 .as_ref()
                                                 .map(|a| a.hero_path.clone()),
                                             runner_id,
-                                            fsr4_mode: Fsr4Mode::Rdna4,
+                                            fsr4_mode: if platform == GamePlatform::WindowsProton {
+                                                Fsr4Mode::Rdna4
+                                            } else {
+                                                Fsr4Mode::Off
+                                            },
                                             fsr4_indicator: false,
                                             mlfg_upgrade: false,
                                             gamescope_enabled: false,
@@ -480,8 +514,15 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                 .to_string(),
                                             playtime_seconds: 0,
                                             last_played_at: None,
-                                            file_version: pe_meta.file_version,
+                                            file_version: pe_meta.and_then(|m| m.file_version),
                                             is_running: false,
+                                            platform,
+                                            launch_args: String::new(),
+                                            env_vars: Vec::new(),
+                                            gamemode_enabled: false,
+                                            ld_preload: None,
+                                            ld_library_path: None,
+                                            lutris_slug: None,
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -766,6 +807,76 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     ctx.request_repaint();
                                 }
                             }
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::DiscoverLutris => {
+                            let existing = {
+                                let g = db.lock().await;
+                                g.list_games().unwrap_or_default()
+                            };
+                            match discover_all_lutris_games(&existing) {
+                                Ok(found) => {
+                                    let _ = event_tx.send(UiEvent::LutrisDiscovered(found)).await;
+                                }
+                                Err(e) => {
+                                    let _ = event_tx
+                                        .send(UiEvent::Toast(format!("Lutris scan error: {e}")))
+                                        .await;
+                                }
+                            }
+                            ctx.request_repaint();
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::ImportLutrisGames { items, prefix_mode } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let prefixes_dir = paths.prefixes_dir.clone();
+                            tokio::spawn(async move {
+                                let g = db_c.lock().await;
+                                let cachy_id = g
+                                    .list_runners()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|r| r.kind == RunnerKind::ProtonCachyOs && r.is_active)
+                                    .map(|r| r.runner_id)
+                                    .unwrap_or_else(|| "Proton-CachyOS".to_string());
+
+                                let mut imported_count = 0usize;
+                                for item in items {
+                                    if let Ok(entry) = convert_lutris_game(
+                                        &item,
+                                        prefix_mode,
+                                        &prefixes_dir,
+                                        &cachy_id,
+                                    ) {
+                                        if !item.dll_overrides.is_empty() {
+                                            let _ = g.add_dependency(&PrefixDependency {
+                                                id: 0,
+                                                game_id: entry.game_id.clone(),
+                                                name: "Lutris DLL Overrides".to_string(),
+                                                kind: DependencyKind::DllOverride,
+                                                msi_product_guid: None,
+                                                installed_files: Vec::new(),
+                                                dll_overrides: item.dll_overrides.clone(),
+                                                installed_at: unix_now(),
+                                            });
+                                        }
+                                        if g.upsert_game(&entry).is_ok() {
+                                            imported_count += 1;
+                                        }
+                                    }
+                                }
+                                let _ = tx
+                                    .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                                    .await;
+                                let _ = tx
+                                    .send(UiEvent::Toast(format!(
+                                        "Imported {imported_count} game(s) from Lutris"
+                                    )))
+                                    .await;
+                                ctx_c.request_repaint();
+                            });
                         }
                         BackendCommand::RemoveDependency { game_id, dep_id } => {
                             let g = db.lock().await;
@@ -1353,6 +1464,13 @@ async fn run_install_pipeline(
         last_played_at: None,
         file_version: pe_meta.and_then(|m| m.file_version),
         is_running: false,
+        platform: GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
     };
 
     {
