@@ -149,7 +149,7 @@ pub fn coral_destructive_button(ui: &mut Ui, label: &str, width: f32, height: f3
         Align2::CENTER_CENTER,
         label,
         theme::body_font(),
-        theme::TEXT_PRIMARY,
+        theme::CANVAS_BG,
     );
     resp
 }
