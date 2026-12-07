@@ -1,50 +1,26 @@
 # Telekinesis UI Specification
 
-## 1. Visual Tokens (Adapted from Dōri)
+Telekinesis's desktop interface (`crates/tk-ui`) synthesizes structural and visual patterns from three references:
+1. **LongshotLauncher (`9b3d202b`)**: Launcher layout hierarchy, card density, tabular numeric readouts, and onboarding empty-state ergonomics.
+2. **Astryx**: Surface layering, spacing rhythm, minimal chrome, disclosure rows, and disciplined control states translated into pure-Rust `eframe`/`egui`.
+3. **Epic Games Launcher**: Spatial shell (top chrome, sub-header category tabs + centered pill search + view/sort controls, 6-column vertical cover grid, dockable right contextual Inspector/Activity panel, persistent bottom status bar, and 2-column Downloads telemetry + storage sidebar).
 
-- **Chrome Background**: `#18181a`
-- **Panel / Card Surface**: `#1f1f23`
-- **Elevated / Hover Surface**: `#303030`
-- **Recessed Canvas**: `#141518`
-- **1px Border**: `#38383c`
-- **Primary Accent**: `#1269cc`
-- **Secondary Accent**: `#6d9ac7`
-- **Hover Focus / Active Highlight**: `#51eefc`
-- **Primary Text**: `#ffffff` / `#e6e6eb`
-- **Muted Text**: `#8e8e93`
-- **Corner Rounding**: Maximum `4px` (`CornerRadius::same(4)`)
-- **Icons**: Custom `egui::Painter` Adwaita-style vector icons. Zero emojis.
+## 1. Module Structure (`crates/tk-ui/src/`)
 
-## 2. Top Navigation Bar
+- `theme.rs`: Visual tokens (`#121214` deep canvas, `#18181a` surface, `#1f1f24` elevated panels/inspector/modals, `#2a2a30` interactive controls, `#34343c` hover & 1px borders, `#1269cc` primary action, `#6d9ac7` secondary, `#51eefc` telemetry/focus, `#ffffff`/`#b4b4bc`/`#7c7c86` text hierarchy).
+- `icons.rs`: Dedicated `egui::Painter` symbolic/Adwaita vector paths (`1.5px` stroke). Zero emojis.
+- `widgets.rs`: Reusable Astryx + Longshot controls (`primary_button`, `secondary_button`, `icon_button`, `sub_tab`, `pill_search_bar`, `checkbox`, `toggle_switch`, `disclosure_row`, `progress_bar`, `dual_area_sparkline`, `badge_pill`).
+- `view_model.rs`: Pure, unit-tested UI state and filtering/sorting logic (`NavHistory`, `LibraryCategory`, `ViewMode`, `SortBy`, `LibraryFilter`, `PreFlightState`, `filter_and_sort_games`, `recent_games`).
+- `backend.rs`: Dedicated Tokio runtime communicating with `egui` via bounded `mpsc` channels and `egui::Context::request_repaint()`.
+- `app.rs`: Main `eframe::App` shell, views, modals, and dockable inspector.
 
-- Compact Dōri-style header (`42px` height, `#18181a` background, `1px` bottom border `#38383c`).
-- View tabs: `Library`, `Downloads`, `Settings`.
-- Search filter input.
-- Primary `#1269cc` `+ Add Repack` button.
+## 2. Application Shell
 
-## 3. Library View (7-Column Cover Grid)
+- **Top Navigation Chrome (`42px`)**: Telekinesis geometric mark, Back/Forward navigation (`<` `>`), primary view tabs (`Library`, `Downloads` with live badge, `Runners & Prefixes`, `Settings`), hardware/runtime pill (`RDNA 3 · FSR 4` / `Defender: Active`), `+ Add Repack` button, and Right Dock toggle.
+- **Persistent Bottom Status Bar (`30px`)**: `Recent v` popover (5 most recent games with 1-click launch), center live `Downloads` status button, and active runner summary + `v0.1.0`.
 
-- 7-column grid of `600x900` (`2:3` aspect ratio) vertical covers, `4px` corner rounding, `10px` spacing.
-- `1px` `#51eefc` hover focus border.
-- Thin bottom install progress bar on active jobs.
-- Subtle `FSR 4` and `Running` status indicators on hover.
-- Clicking a card opens a right-hand detail drawer for:
-  - `Play` / `Stop`
-  - Runner selection (`GE-Proton10-26`, `Proton-CachyOS`, rollback)
-  - FSR 4 (`RDNA 4`, `RDNA 3`, `Indicator`, `MLFG`), Gamescope, and MangoHud flags
-  - Dependencies tab (Add/Remove native Wine dependencies)
-  - Build Snapshots tab (`reflink_copy` snapshot & rollback)
+## 3. Views
 
-## 4. FitGirl Pre-Flight Modal
-
-- Centered Dōri-style modal (`#1f1f23` card, `1px` `#38383c` border, `4px` rounding).
-- Displays resolved game title, total selected download size, and target drive free space.
-- Checkbox: `[x] Use Temporary Staging Directory (Auto-delete installer files after setup)` with staging and install path pickers.
-- RAM limit dropdown (`Auto (2 GB)`, `2 GB`, `4 GB`, `Uncapped`).
-- Master checkbox: `[ ] Select All Languages & Optional Packs`, inline summary (`English selected · 42.1 GB`), and collapsed-by-default disclosure toggle `> Filter files` expanding Languages and Optional Content checklists with individual file sizes.
-- Clicking `Install` closes the modal and starts the unattended pipeline.
-
-## 5. Downloads & Infrastructure View (Two-Column Split)
-
-- **Left Column (65%)**: Active install pipeline cards (stage progress, ETA, Pause/Cancel, per-torrent Seed toggle), Proton Runner Manager (`GE-Proton10-26` + `Proton-CachyOS` update/rollback), and Prefix Storage deduplication readout.
-- **Right Sidebar Card (35%)**: Real-time `egui::Painter` sparkline graphs for Download (MB/s), Write / Unpack (MB/s), and Upload (MB/s); collapsible `Performance details >` section; Max Download / Max Upload rate inputs; global Opt-In Seeding toggle (default OFF) + ratio cap; and storage drive capacity bars with default install/staging path pickers.
+- **Library**: `44px` sub-header (`All Games`, `Installed`, `Installing`, `Favorites`, `Collections`, centered pill search, Grid/List toggle, `Filter & sort` popover), 6-column `2:3` cover grid (or high-density list), structured empty-state onboarding (drag-and-drop `.torrent`, inline `magnet:` resolve, `Scan Existing Game Folder`), and `310px` dockable right panel (`Inspector` | `Activity`).
+- **Downloads & Infrastructure**: 65% left column (active pipeline queue, Dual-Proton Runner Manager, Prefix Deduplication readout) and 35% right telemetry card (dual `egui::Painter` area sparklines, collapsible `Performance details`, `Max Download`/`Max Upload` MB/s, global `Opt-In Seeding` toggle OFF by default, `Storage` capacity bars, and `Default install location`).
+- **Runners & Prefixes / Settings**: Golden `_base_template` & per-prefix size readout, native Wine Dependency Manager modal, and global FitGirl/RAM/seeding defaults.

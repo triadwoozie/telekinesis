@@ -22,15 +22,14 @@ Never shell out to Python, `winetricks`, `protontricks`, or external BitTorrent 
 - Run all background work on a dedicated Tokio runtime (`tokio::runtime::Runtime`).
 - Communicate between the Tokio backend and `egui` UI exclusively via bounded `tokio::sync::mpsc` / `watch` channels and wake the UI with `egui::Context::request_repaint()`.
 
-## 3. Dōri Design Consistency
+## 3. UI Design & Architecture Consistency
 
-Telekinesis adapts its visual language from Dōri (`prowave-app` and `douri-installer`):
+Telekinesis's `crates/tk-ui` frontend combines layout hierarchy from **LongshotLauncher (`9b3d202b`)**, component/spacing discipline from **Astryx**, and spatial launcher organization from **Epic Games Launcher**, implemented in pure-Rust `eframe`/`egui` (`theme.rs`, `icons.rs`, `widgets.rs`, `view_model.rs`, `backend.rs`, `app.rs`):
 
-- **Surfaces**: `#18181a` (window chrome), `#1f1f23` (cards/panels), `#303030` (elevated/hover), `#141518` (recessed canvas).
-- **Borders**: Crisp `1px` strokes (`#38383c` / `#343439`).
-- **Accents**: `#1269cc` (primary action), `#6d9ac7` (secondary), `#51eefc` (hover focus border / active highlight), `#ffffff` (high-contrast text/primary surface).
-- **Geometry**: `4px` maximum corner rounding (`CornerRadius::same(4)`).
-- **Icons & Text**: Custom `egui::Painter` Adwaita-style vector icons. No generic AI gradients. Strictly zero emojis anywhere in code, UI strings, or documentation.
+- **Surfaces**: `#121214` (deep canvas), `#18181a` (primary surface), `#1f1f24` (elevated inspector/modals/sidebar), `#2a2a30` (interactive pills/controls), `#34343c` (hover & `1px` hairline borders).
+- **Accents**: `#1269cc` (primary action), `#6d9ac7` (secondary), `#51eefc` (telemetry & focus highlight), `#ffffff` / `#b4b4bc` / `#7c7c86` (text hierarchy).
+- **Geometry**: `4px`–`6px` rounding on cards/buttons/panels; pill rounding (`255px`) reserved for search inputs and status badges.
+- **Icons & Text**: Dedicated `crates/tk-ui/src/icons.rs` using `egui::Painter` symbolic vector paths (`1.5px` stroke). No generic AI gradients. Strictly zero emojis anywhere in code, UI strings, or documentation.
 
 ## 4. OS Isolation & Build Gates
 

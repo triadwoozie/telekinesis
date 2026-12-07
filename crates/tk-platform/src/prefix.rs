@@ -97,3 +97,28 @@ pub fn unmount_overlay_prefix(prefix_root: &Path) -> Result<(), PlatformError> {
     }
     Ok(())
 }
+
+/// Computes total apparent bytes under `dir` for prefix/template storage telemetry.
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    if !dir.exists() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}

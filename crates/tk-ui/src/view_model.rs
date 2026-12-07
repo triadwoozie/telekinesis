@@ -1,0 +1,306 @@
+//! Pure, testable UI state and view-model logic for Telekinesis.
+use std::collections::HashSet;
+use std::path::PathBuf;
+use tk_core::classifier::{ClassifiedTorrentFile, evaluate_ram_cap};
+use tk_core::{Fsr4Mode, GameEntry, InstallJob, RamCapMode, Settings};
+use tk_torrent::ResolvedTorrent;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavRoute {
+    Library,
+    Downloads,
+    RunnersAndPrefixes,
+    Settings,
+}
+
+#[derive(Debug, Clone)]
+pub struct NavHistory {
+    stack: Vec<NavRoute>,
+    cursor: usize,
+}
+
+impl Default for NavHistory {
+    fn default() -> Self {
+        Self {
+            stack: vec![NavRoute::Library],
+            cursor: 0,
+        }
+    }
+}
+
+impl NavHistory {
+    pub fn current(&self) -> NavRoute {
+        self.stack[self.cursor]
+    }
+
+    pub fn push(&mut self, route: NavRoute) {
+        if self.current() == route {
+            return;
+        }
+        self.stack.truncate(self.cursor + 1);
+        self.stack.push(route);
+        self.cursor = self.stack.len() - 1;
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.cursor + 1 < self.stack.len()
+    }
+
+    pub fn back(&mut self) -> NavRoute {
+        if self.can_back() {
+            self.cursor -= 1;
+        }
+        self.current()
+    }
+
+    pub fn forward(&mut self) -> NavRoute {
+        if self.can_forward() {
+            self.cursor += 1;
+        }
+        self.current()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryCategory {
+    AllGames,
+    Installed,
+    Installing,
+    Favorites,
+    Collections,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    RecentlyPlayed,
+    Alphabetical,
+    InstallSize,
+    DateAdded,
+}
+
+impl SortBy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyPlayed => "Recently Played",
+            Self::Alphabetical => "Alphabetical",
+            Self::InstallSize => "Install Size",
+            Self::DateAdded => "Date Added",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LibraryFilter {
+    pub fsr4_only: bool,
+    pub has_prefix_overrides: bool,
+    pub installing_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Inspector,
+    Activity,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreFlightState {
+    pub source_input: String,
+    pub resolving: bool,
+    pub error: Option<String>,
+    pub resolved: Option<ResolvedTorrent>,
+    pub files: Vec<ClassifiedTorrentFile>,
+    pub use_temp_staging: bool,
+    pub staging_dir: PathBuf,
+    pub install_dir: PathBuf,
+    pub add_defender_exclusions: bool,
+    pub ram_cap_mode: RamCapMode,
+    pub filter_files_open: bool,
+}
+
+impl PreFlightState {
+    pub fn new(settings: &Settings, total_ram_bytes: u64, avail_ram_bytes: u64) -> Self {
+        let decision = evaluate_ram_cap(settings.ram_cap_mode, total_ram_bytes, avail_ram_bytes);
+        Self {
+            source_input: String::new(),
+            resolving: false,
+            error: None,
+            resolved: None,
+            files: Vec::new(),
+            use_temp_staging: true,
+            staging_dir: settings.default_staging_dir.clone(),
+            install_dir: settings.default_install_dir.clone(),
+            add_defender_exclusions: cfg!(target_os = "windows"),
+            ram_cap_mode: decision.mode,
+            filter_files_open: false,
+        }
+    }
+}
+
+pub fn filter_and_sort_games<'a>(
+    games: &'a [GameEntry],
+    category: LibraryCategory,
+    search: &str,
+    sort_by: SortBy,
+    filter: &LibraryFilter,
+    favorites: &HashSet<String>,
+    games_with_overrides: &HashSet<String>,
+) -> Vec<&'a GameEntry> {
+    if category == LibraryCategory::Installing || filter.installing_only {
+        return Vec::new();
+    }
+
+    let q = search.trim().to_ascii_lowercase();
+    let mut out: Vec<&GameEntry> = games
+        .iter()
+        .filter(|g| {
+            if !q.is_empty() && !g.title.to_ascii_lowercase().contains(&q) {
+                return false;
+            }
+            if category == LibraryCategory::Favorites && !favorites.contains(&g.game_id) {
+                return false;
+            }
+            if filter.fsr4_only && g.fsr4_mode == Fsr4Mode::Off {
+                return false;
+            }
+            if filter.has_prefix_overrides && !games_with_overrides.contains(&g.game_id) {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    match sort_by {
+        SortBy::Alphabetical => out.sort_by_key(|a| a.title.to_lowercase()),
+        SortBy::RecentlyPlayed => out.sort_by_key(|a| std::cmp::Reverse(a.last_played_at)),
+        SortBy::InstallSize | SortBy::DateAdded => {
+            out.sort_by(|a, b| b.game_id.cmp(&a.game_id));
+        }
+    }
+    out
+}
+
+pub fn recent_games(games: &[GameEntry], limit: usize) -> Vec<&GameEntry> {
+    let mut sorted: Vec<&GameEntry> = games.iter().collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.last_played_at));
+    sorted.truncate(limit);
+    sorted
+}
+
+pub fn active_jobs(jobs: &[InstallJob]) -> Vec<&InstallJob> {
+    jobs.iter().filter(|j| !j.stage.is_terminal()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_game(id: &str, title: &str, fsr4: Fsr4Mode, last_played: Option<i64>) -> GameEntry {
+        GameEntry {
+            game_id: id.to_string(),
+            title: title.to_string(),
+            exe_path: PathBuf::from("/games/game.exe"),
+            install_dir: PathBuf::from("/games"),
+            prefix_path: PathBuf::from("/prefixes"),
+            steam_app_id: None,
+            cover_path: None,
+            hero_path: None,
+            runner_id: "Proton-CachyOS".to_string(),
+            fsr4_mode: fsr4,
+            fsr4_indicator: false,
+            mlfg_upgrade: false,
+            gamescope_enabled: false,
+            gamescope_args: String::new(),
+            mangohud_enabled: false,
+            mangohud_config: String::new(),
+            playtime_seconds: 0,
+            last_played_at: last_played,
+            file_version: None,
+            is_running: false,
+        }
+    }
+
+    #[test]
+    fn nav_history_back_forward_round_trip() {
+        let mut hist = NavHistory::default();
+        assert_eq!(hist.current(), NavRoute::Library);
+        assert!(!hist.can_back());
+        hist.push(NavRoute::Downloads);
+        hist.push(NavRoute::Settings);
+        assert!(hist.can_back());
+        assert_eq!(hist.back(), NavRoute::Downloads);
+        assert!(hist.can_forward());
+        assert_eq!(hist.forward(), NavRoute::Settings);
+    }
+
+    #[test]
+    fn library_filter_and_sort_works() {
+        let games = vec![
+            sample_game("g1", "Zelda", Fsr4Mode::Off, Some(10)),
+            sample_game("g2", "Alan Wake", Fsr4Mode::Rdna4, Some(50)),
+            sample_game("g3", "Cyberpunk", Fsr4Mode::Rdna3, Some(30)),
+        ];
+        let favs = HashSet::from(["g2".to_string()]);
+        let overrides = HashSet::from(["g3".to_string()]);
+
+        let alpha = filter_and_sort_games(
+            &games,
+            LibraryCategory::AllGames,
+            "",
+            SortBy::Alphabetical,
+            &LibraryFilter::default(),
+            &favs,
+            &overrides,
+        );
+        assert_eq!(
+            alpha.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(),
+            vec!["Alan Wake", "Cyberpunk", "Zelda"]
+        );
+
+        let fsr_only = filter_and_sort_games(
+            &games,
+            LibraryCategory::AllGames,
+            "",
+            SortBy::RecentlyPlayed,
+            &LibraryFilter {
+                fsr4_only: true,
+                ..Default::default()
+            },
+            &favs,
+            &overrides,
+        );
+        assert_eq!(fsr_only.len(), 2);
+        assert_eq!(fsr_only[0].game_id, "g2");
+
+        let fav_list = filter_and_sort_games(
+            &games,
+            LibraryCategory::Favorites,
+            "",
+            SortBy::Alphabetical,
+            &LibraryFilter::default(),
+            &favs,
+            &overrides,
+        );
+        assert_eq!(fav_list.len(), 1);
+        assert_eq!(fav_list[0].game_id, "g2");
+    }
+
+    #[test]
+    fn preflight_state_initializes_from_settings_and_ram() {
+        let settings = Settings::with_defaults(PathBuf::from("/games"), PathBuf::from("/staging"));
+        let gib = 1024 * 1024 * 1024;
+        let state = PreFlightState::new(&settings, 16 * gib, 8 * gib);
+        assert!(state.use_temp_staging);
+        assert!(!state.filter_files_open);
+        assert_eq!(state.ram_cap_mode, RamCapMode::Auto);
+    }
+}

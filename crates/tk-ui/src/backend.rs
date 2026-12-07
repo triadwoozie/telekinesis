@@ -12,15 +12,21 @@ use tk_core::{
     AppPaths, Database, DependencyKind, DriveSpaceInfo, Fsr4Mode, GameEntry, GameSnapshot,
     InstallJob, InstallStage, PrefixDependency, RunnerEntry, RunnerKind, Settings,
 };
+use tk_platform::defender::{DefenderStatus, check_defender_status, set_defender_exclusion};
 use tk_platform::deps::{curated_runtimes, install_dll_dependency, uninstall_dependency};
 use tk_platform::launch::{build_game_launch_plan, build_repack_setup_plan};
-use tk_platform::prefix::prepare_prefix;
+use tk_platform::prefix::{dir_size_bytes, prepare_prefix};
 use tk_platform::runners::download_runner;
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
 use tk_platform::telemetry::{detect_running_game_ids, query_drive_spaces};
 use tk_torrent::{ResolvedTorrent, TorrentEngine};
-use tokio::sync::Mutex;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
+
+#[derive(Debug, Clone)]
+pub struct PrefixStats {
+    pub base_template_bytes: u64,
+    pub per_game_bytes: HashMap<String, u64>,
+}
 
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
@@ -35,6 +41,10 @@ pub enum BackendCommand {
         auto_cleanup: bool,
         ram_cap_mb: Option<u32>,
         selected_files: Vec<usize>,
+        add_defender_exclusions: bool,
+    },
+    ScanExistingGameFolder {
+        folder: PathBuf,
     },
     PauseJob {
         job_id: String,
@@ -82,6 +92,18 @@ pub enum BackendCommand {
     RollbackRunner {
         kind: RunnerKind,
     },
+    #[allow(dead_code)]
+    CheckDefender {
+        game_id: String,
+        path: PathBuf,
+    },
+    #[allow(dead_code)]
+    SetDefenderExclusion {
+        game_id: String,
+        path: PathBuf,
+        exclude: bool,
+    },
+    RefreshPrefixStats,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +114,7 @@ pub enum UiEvent {
         jobs: Vec<InstallJob>,
         runners: Vec<RunnerEntry>,
         drives: Vec<DriveSpaceInfo>,
+        prefix_stats: PrefixStats,
     },
     RepackResolved(Result<ResolvedTorrent, String>),
     JobsUpdated(Vec<InstallJob>),
@@ -105,10 +128,18 @@ pub enum UiEvent {
         game_id: String,
         snaps: Vec<GameSnapshot>,
     },
+    DefenderLoaded {
+        game_id: String,
+        status: DefenderStatus,
+    },
+    PrefixStatsLoaded(PrefixStats),
     TelemetryTick {
         download_mbps: f32,
         write_mbps: f32,
         upload_mbps: f32,
+        total_ram_mb: u64,
+        avail_ram_mb: u64,
+        cpu_usage_pct: f32,
         drives: Vec<DriveSpaceInfo>,
         running_game_ids: HashSet<String>,
     },
@@ -173,6 +204,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         settings.default_install_dir.as_path(),
                         settings.default_staging_dir.as_path(),
                     ]);
+                    let prefix_stats = compute_prefix_stats(&paths, &games);
                     let _ = event_tx
                         .send(UiEvent::InitialState {
                             settings: settings.clone(),
@@ -180,6 +212,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             jobs,
                             runners,
                             drives,
+                            prefix_stats,
                         })
                         .await;
                     ctx.request_repaint();
@@ -212,11 +245,20 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             (g, s)
                         };
 
-                        let running_ids = if let Some(ref mut s) = sys {
-                            detect_running_game_ids(s, &games)
-                        } else {
-                            HashSet::new()
-                        };
+                        let (running_ids, total_ram_mb, avail_ram_mb, cpu_usage_pct) =
+                            if let Some(ref mut s) = sys {
+                                s.refresh_memory();
+                                s.refresh_cpu_usage();
+                                let ids = detect_running_game_ids(s, &games);
+                                (
+                                    ids,
+                                    s.total_memory() / (1024 * 1024),
+                                    s.available_memory() / (1024 * 1024),
+                                    s.global_cpu_usage(),
+                                )
+                            } else {
+                                (HashSet::new(), 0, 0, 0.0)
+                            };
 
                         if !running_ids.is_empty() {
                             let guard = db_tel.lock().await;
@@ -238,6 +280,9 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 download_mbps: 0.0,
                                 write_mbps: 0.0,
                                 upload_mbps: 0.0,
+                                total_ram_mb,
+                                avail_ram_mb,
+                                cpu_usage_pct,
                                 drives,
                                 running_game_ids: running_ids,
                             })
@@ -286,7 +331,12 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             auto_cleanup,
                             ram_cap_mb,
                             selected_files,
+                            add_defender_exclusions,
                         } => {
+                            if add_defender_exclusions {
+                                let _ = set_defender_exclusion(&staging_dir, true);
+                                let _ = set_defender_exclusion(&install_dir, true);
+                            }
                             let now = unix_now();
                             let job_id = format!("job-{now}");
                             let ram_decision = evaluate_system_ram_cap(tk_core::RamCapMode::Auto);
@@ -339,6 +389,95 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     cancel_flag,
                                 )
                                 .await;
+                            });
+                        }
+                        BackendCommand::ScanExistingGameFolder { folder } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let client = http_client.clone();
+                            let p = paths.clone();
+                            tokio::spawn(async move {
+                                match find_primary_game_exe(&folder) {
+                                    Some((exe_path, pe_meta)) => {
+                                        let fallback_title = folder
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("Imported Game")
+                                            .to_string();
+                                        let title =
+                                            pe_meta.product_name.clone().unwrap_or(fallback_title);
+                                        let game_id = format!("game-{}", unix_now());
+                                        let prefix_dir = p.prefixes_dir.join(&game_id);
+                                        let _ = prepare_prefix(&p.base_template_dir, &prefix_dir);
+                                        let steam_art =
+                                            resolve_steam_art(&client, &title, &p.art_dir)
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                        let g = db_c.lock().await;
+                                        let runner_id = g
+                                            .list_runners()
+                                            .unwrap_or_default()
+                                            .into_iter()
+                                            .find(|r| {
+                                                r.kind == RunnerKind::ProtonCachyOs && r.is_active
+                                            })
+                                            .map(|r| r.runner_id)
+                                            .unwrap_or_else(|| "Proton-CachyOS".to_string());
+                                        let game = GameEntry {
+                                            game_id,
+                                            title: steam_art
+                                                .as_ref()
+                                                .map(|a| a.name.clone())
+                                                .unwrap_or(title),
+                                            exe_path,
+                                            install_dir: folder,
+                                            prefix_path: prefix_dir,
+                                            steam_app_id: steam_art.as_ref().map(|a| a.app_id),
+                                            cover_path: steam_art
+                                                .as_ref()
+                                                .map(|a| a.cover_path.clone()),
+                                            hero_path: steam_art
+                                                .as_ref()
+                                                .map(|a| a.hero_path.clone()),
+                                            runner_id,
+                                            fsr4_mode: Fsr4Mode::Rdna4,
+                                            fsr4_indicator: false,
+                                            mlfg_upgrade: false,
+                                            gamescope_enabled: false,
+                                            gamescope_args: "-f -W 1920 -H 1080".to_string(),
+                                            mangohud_enabled: false,
+                                            mangohud_config: "fps,gpu_temp,cpu_temp,ram"
+                                                .to_string(),
+                                            playtime_seconds: 0,
+                                            last_played_at: None,
+                                            file_version: pe_meta.file_version,
+                                            is_running: false,
+                                        };
+                                        let _ = g.upsert_game(&game);
+                                        let _ = tx
+                                            .send(UiEvent::GamesUpdated(
+                                                g.list_games().unwrap_or_default(),
+                                            ))
+                                            .await;
+                                        let _ = tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Imported {}",
+                                                game.title
+                                            )))
+                                            .await;
+                                    }
+                                    None => {
+                                        let _ = tx
+                                            .send(UiEvent::Toast(
+                                                "No valid Windows .exe found in selected folder"
+                                                    .to_string(),
+                                            ))
+                                            .await;
+                                    }
+                                }
+                                ctx_c.request_repaint();
                             });
                         }
                         BackendCommand::PauseJob { job_id } => {
@@ -449,6 +588,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         let g = db.lock().await;
                                         let _ = g.upsert_game(&game);
                                         let _ = event_tx
+                                            .send(UiEvent::GamesUpdated(
+                                                g.list_games().unwrap_or_default(),
+                                            ))
+                                            .await;
+                                        let _ = event_tx
                                             .send(UiEvent::Toast(format!(
                                                 "Launched {}",
                                                 game.title
@@ -479,6 +623,13 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let g = db.lock().await;
                             let deps = g.list_dependencies(&game_id).unwrap_or_default();
                             let snaps = g.list_snapshots(&game_id).unwrap_or_default();
+                            let install_dir = g
+                                .list_games()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|gm| gm.game_id == game_id)
+                                .map(|gm| gm.install_dir);
+                            drop(g);
                             let _ = event_tx
                                 .send(UiEvent::DependenciesLoaded {
                                     game_id: game_id.clone(),
@@ -486,8 +637,17 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 })
                                 .await;
                             let _ = event_tx
-                                .send(UiEvent::SnapshotsLoaded { game_id, snaps })
+                                .send(UiEvent::SnapshotsLoaded {
+                                    game_id: game_id.clone(),
+                                    snaps,
+                                })
                                 .await;
+                            if let Some(dir) = install_dir {
+                                let status = check_defender_status(&dir);
+                                let _ = event_tx
+                                    .send(UiEvent::DefenderLoaded { game_id, status })
+                                    .await;
+                            }
                             ctx.request_repaint();
                         }
                         BackendCommand::AddCuratedDependency {
@@ -738,6 +898,40 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .await;
                             ctx.request_repaint();
                         }
+                        BackendCommand::CheckDefender { game_id, path } => {
+                            let status = check_defender_status(&path);
+                            let _ = event_tx
+                                .send(UiEvent::DefenderLoaded { game_id, status })
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::SetDefenderExclusion {
+                            game_id,
+                            path,
+                            exclude,
+                        } => {
+                            match set_defender_exclusion(&path, exclude) {
+                                Ok(()) => {
+                                    let status = check_defender_status(&path);
+                                    let _ = event_tx
+                                        .send(UiEvent::DefenderLoaded { game_id, status })
+                                        .await;
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(UiEvent::Toast(e)).await;
+                                }
+                            }
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RefreshPrefixStats => {
+                            let games = {
+                                let g = db.lock().await;
+                                g.list_games().unwrap_or_default()
+                            };
+                            let stats = compute_prefix_stats(&paths, &games);
+                            let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
+                            ctx.request_repaint();
+                        }
                     }
                 }
             });
@@ -747,6 +941,18 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
     BackendHandle {
         cmd_tx,
         event_rx: std::sync::Mutex::new(event_rx),
+    }
+}
+
+fn compute_prefix_stats(paths: &AppPaths, games: &[GameEntry]) -> PrefixStats {
+    let base_template_bytes = dir_size_bytes(&paths.base_template_dir);
+    let mut per_game_bytes = HashMap::new();
+    for g in games {
+        per_game_bytes.insert(g.game_id.clone(), dir_size_bytes(&g.prefix_path));
+    }
+    PrefixStats {
+        base_template_bytes,
+        per_game_bytes,
     }
 }
 
@@ -779,7 +985,6 @@ async fn run_install_pipeline(
         }
     };
 
-    // 1. Downloading
     job.stage = InstallStage::Downloading;
     job.status_text = "Downloading selected repack files".to_string();
     job.updated_at = unix_now();
@@ -841,7 +1046,6 @@ async fn run_install_pipeline(
         }
     }
 
-    // 2. VerifyingBins
     job.stage = InstallStage::VerifyingBins;
     job.progress = 0.70;
     job.status_text = "Verifying MD5/fitgirl-bins.md5".to_string();
@@ -869,7 +1073,6 @@ async fn run_install_pipeline(
         }
     }
 
-    // 3. PreparingPrefix
     job.stage = InstallStage::PreparingPrefix;
     job.progress = 0.78;
     job.status_text = "Preparing CoW Wine/Proton prefix".to_string();
@@ -886,7 +1089,6 @@ async fn run_install_pipeline(
         return;
     }
 
-    // 4. UnpackingRepack
     job.stage = InstallStage::UnpackingRepack;
     job.progress = 0.85;
     job.status_text = "Running headless setup.exe".to_string();
@@ -923,7 +1125,6 @@ async fn run_install_pipeline(
         let _ = scoped_remove_dir_all(&job.staging_dir, &roots);
     }
 
-    // 5. InstallingDependencies
     job.stage = InstallStage::InstallingDependencies;
     job.progress = 0.92;
     job.status_text = "Inspecting PE imports and applying runtimes".to_string();
@@ -972,7 +1173,6 @@ async fn run_install_pipeline(
         }
     }
 
-    // 6. FinalizingLibrary
     job.stage = InstallStage::FinalizingLibrary;
     job.progress = 0.97;
     job.status_text = "Resolving Steam cover art and publishing to Library".to_string();
