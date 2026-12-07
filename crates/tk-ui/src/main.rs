@@ -16,7 +16,10 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1024.0, 660.0])
+            .with_decorations(false)
+            .with_transparent(true)
             .with_title("Telekinesis"),
+        centered: true,
         ..Default::default()
     };
 

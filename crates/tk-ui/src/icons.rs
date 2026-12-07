@@ -1,293 +1,83 @@
-//! Custom Adwaita/symbolic vector icons painted via `egui::Painter` (`1.5px` stroke).
+//! Phosphor icon support ported from Dori (`prowave-app/src/icons.rs` & `douri-installer`).
 #![allow(dead_code)]
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
-const SW: f32 = 1.5;
+use egui::{Color32, FontFamily, FontId, Painter, Pos2, pos2};
 
-pub fn telekinesis_mark(p: &Painter, c: Pos2, size: f32, accent: Color32, fg: Color32) {
-    let r = size * 0.44;
-    let outer = vec![
-        pos2(c.x, c.y - r),
-        pos2(c.x + r * 0.88, c.y - r * 0.45),
-        pos2(c.x + r * 0.88, c.y + r * 0.45),
-        pos2(c.x, c.y + r),
-        pos2(c.x - r * 0.88, c.y + r * 0.45),
-        pos2(c.x - r * 0.88, c.y - r * 0.45),
-    ];
-    p.add(Shape::closed_line(outer, Stroke::new(SW, accent)));
-    p.line_segment(
-        [
-            pos2(c.x - r * 0.45, c.y - r * 0.2),
-            pos2(c.x + r * 0.45, c.y - r * 0.2),
-        ],
-        Stroke::new(SW, fg),
-    );
-    p.line_segment(
-        [pos2(c.x, c.y - r * 0.2), pos2(c.x, c.y + r * 0.5)],
-        Stroke::new(SW, fg),
-    );
+pub use phosphor_egui::regular;
+
+pub const CARET_LEFT: &str = regular::CARET_LEFT;
+pub const CARET_RIGHT: &str = regular::CARET_RIGHT;
+pub const CARET_DOWN: &str = regular::CARET_DOWN;
+pub const CARET_UP: &str = regular::CARET_UP;
+pub const MAGNIFYING_GLASS: &str = regular::MAGNIFYING_GLASS;
+pub const SQUARES_FOUR: &str = regular::SQUARES_FOUR;
+pub const LIST_BULLETS: &str = regular::LIST_BULLETS;
+pub const SLIDERS_HORIZONTAL: &str = regular::SLIDERS_HORIZONTAL;
+pub const DOWNLOAD_SIMPLE: &str = regular::DOWNLOAD_SIMPLE;
+pub const FOLDER_OPEN: &str = regular::FOLDER_OPEN;
+pub const PLAY: &str = regular::PLAY;
+pub const PAUSE: &str = regular::PAUSE;
+pub const X: &str = regular::X;
+pub const MINUS: &str = regular::MINUS;
+pub const SQUARE: &str = regular::SQUARE;
+pub const PLUS: &str = regular::PLUS;
+pub const CHECK: &str = regular::CHECK;
+pub const GEAR: &str = regular::GEAR;
+pub const CPU: &str = regular::CPU;
+pub const HARD_DRIVES: &str = regular::HARD_DRIVES;
+pub const CLOCK_COUNTER_CLOCKWISE: &str = regular::CLOCK_COUNTER_CLOCKWISE;
+pub const SHIELD_CHECK: &str = regular::SHIELD_CHECK;
+pub const PACKAGE: &str = regular::PACKAGE;
+pub const ARROWS_CLOCKWISE: &str = regular::ARROWS_CLOCKWISE;
+pub const TRASH: &str = regular::TRASH;
+pub const BOOKS: &str = regular::BOOKS;
+
+fn add_font_bytes_as_family(fonts: &mut egui::FontDefinitions, name: &str, bytes: &'static [u8]) {
+    fonts
+        .font_data
+        .insert(name.into(), egui::FontData::from_static(bytes).into());
+
+    let mut keys = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    keys.insert(keys.len().min(1), name.into());
+    fonts.families.insert(FontFamily::Name(name.into()), keys);
 }
 
-pub fn chevron_left(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.28;
-    p.add(Shape::line(
-        vec![
-            pos2(c.x + r * 0.55, c.y - r),
-            pos2(c.x - r * 0.55, c.y),
-            pos2(c.x + r * 0.55, c.y + r),
-        ],
-        Stroke::new(SW, color),
-    ));
-}
-
-pub fn chevron_right(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.28;
-    p.add(Shape::line(
-        vec![
-            pos2(c.x - r * 0.55, c.y - r),
-            pos2(c.x + r * 0.55, c.y),
-            pos2(c.x - r * 0.55, c.y + r),
-        ],
-        Stroke::new(SW, color),
-    ));
-}
-
-pub fn chevron_down(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.28;
-    p.add(Shape::line(
-        vec![
-            pos2(c.x - r, c.y - r * 0.45),
-            pos2(c.x, c.y + r * 0.55),
-            pos2(c.x + r, c.y - r * 0.45),
-        ],
-        Stroke::new(SW, color),
-    ));
-}
-
-pub fn chevron_up(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.28;
-    p.add(Shape::line(
-        vec![
-            pos2(c.x - r, c.y + r * 0.45),
-            pos2(c.x, c.y - r * 0.55),
-            pos2(c.x + r, c.y + r * 0.45),
-        ],
-        Stroke::new(SW, color),
-    ));
-}
-
-pub fn grid(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let d = size * 0.19;
-    let s = size * 0.26;
-    for dx in [-d, d] {
-        for dy in [-d, d] {
-            let r = Rect::from_center_size(pos2(c.x + dx, c.y + dy), vec2(s, s));
-            p.rect_stroke(
-                r,
-                CornerRadius::same(1),
-                Stroke::new(SW, color),
-                StrokeKind::Inside,
-            );
-        }
+fn add_font_bytes_to_fonts(fonts: &mut egui::FontDefinitions, name: &str, bytes: &'static [u8]) {
+    add_font_bytes_as_family(fonts, name, bytes);
+    if let Some(font_keys) = fonts.families.get_mut(&FontFamily::Proportional) {
+        let at = font_keys.len().min(1);
+        font_keys.insert(at, name.into());
     }
 }
 
-pub fn list(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let w = size * 0.36;
-    for dy in [-size * 0.24, 0.0, size * 0.24] {
-        p.line_segment(
-            [pos2(c.x - w, c.y + dy), pos2(c.x + w, c.y + dy)],
-            Stroke::new(SW, color),
-        );
-    }
+/// Registers Phosphor Regular, Fill, and Bold font families into `egui::Context`.
+pub fn install_phosphor_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    add_font_bytes_to_fonts(&mut fonts, "phosphor", phosphor_egui::bytes::regular::FONT);
+    add_font_bytes_as_family(
+        &mut fonts,
+        "phosphor-fill",
+        phosphor_egui::bytes::fill::FONT,
+    );
+    add_font_bytes_as_family(
+        &mut fonts,
+        "phosphor-bold",
+        phosphor_egui::bytes::bold::FONT,
+    );
+    ctx.set_fonts(fonts);
 }
 
-pub fn search(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.26;
-    let center = pos2(c.x - size * 0.08, c.y - size * 0.08);
-    p.circle_stroke(center, r, Stroke::new(SW, color));
-    p.line_segment(
-        [
-            pos2(center.x + r * 0.72, center.y + r * 0.72),
-            pos2(c.x + size * 0.36, c.y + size * 0.36),
-        ],
-        Stroke::new(SW, color),
+/// Paints a Phosphor glyph centered at `center`.
+pub fn paint_glyph(p: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32) {
+    let font_id = FontId::new(size, FontFamily::Name("phosphor".into()));
+    let galley = p.layout_no_wrap(glyph.to_string(), font_id, color);
+    let pos = pos2(
+        (center.x - galley.size().x * 0.5).round(),
+        (center.y - galley.size().y * 0.5).round(),
     );
-}
-
-pub fn sliders(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let w = size * 0.36;
-    for (dy, knob_x) in [(-size * 0.2, -w * 0.3), (size * 0.2, w * 0.3)] {
-        p.line_segment(
-            [pos2(c.x - w, c.y + dy), pos2(c.x + w, c.y + dy)],
-            Stroke::new(SW, color),
-        );
-        p.circle_filled(pos2(c.x + knob_x, c.y + dy), 2.3, color);
-    }
-}
-
-pub fn download(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.34;
-    p.line_segment(
-        [pos2(c.x, c.y - r), pos2(c.x, c.y + r * 0.45)],
-        Stroke::new(SW, color),
-    );
-    p.add(Shape::line(
-        vec![
-            pos2(c.x - r * 0.5, c.y),
-            pos2(c.x, c.y + r * 0.5),
-            pos2(c.x + r * 0.5, c.y),
-        ],
-        Stroke::new(SW, color),
-    ));
-    p.line_segment(
-        [
-            pos2(c.x - r * 0.85, c.y + r * 0.85),
-            pos2(c.x + r * 0.85, c.y + r * 0.85),
-        ],
-        Stroke::new(SW, color),
-    );
-}
-
-pub fn write_pencil(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.34;
-    p.line_segment(
-        [
-            pos2(c.x - r * 0.7, c.y + r * 0.7),
-            pos2(c.x + r * 0.7, c.y - r * 0.7),
-        ],
-        Stroke::new(SW, color),
-    );
-    p.line_segment(
-        [
-            pos2(c.x - r * 0.7, c.y + r * 0.7),
-            pos2(c.x - r * 0.25, c.y + r * 0.7),
-        ],
-        Stroke::new(SW, color),
-    );
-}
-
-pub fn gear(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.24;
-    p.circle_stroke(c, r, Stroke::new(SW, color));
-    let outer = size * 0.38;
-    for i in 0..6 {
-        let a = (i as f32) * std::f32::consts::FRAC_PI_3;
-        p.line_segment(
-            [
-                pos2(c.x + a.cos() * r * 1.15, c.y + a.sin() * r * 1.15),
-                pos2(c.x + a.cos() * outer, c.y + a.sin() * outer),
-            ],
-            Stroke::new(SW, color),
-        );
-    }
-}
-
-pub fn shield(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.36;
-    let pts = vec![
-        pos2(c.x, c.y - r),
-        pos2(c.x + r * 0.85, c.y - r * 0.6),
-        pos2(c.x + r * 0.7, c.y + r * 0.35),
-        pos2(c.x, c.y + r),
-        pos2(c.x - r * 0.7, c.y + r * 0.35),
-        pos2(c.x - r * 0.85, c.y - r * 0.6),
-    ];
-    p.add(Shape::closed_line(pts, Stroke::new(SW, color)));
-}
-
-pub fn play(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.34;
-    let pts = vec![
-        pos2(c.x - r * 0.55, c.y - r * 0.8),
-        pos2(c.x + r * 0.9, c.y),
-        pos2(c.x - r * 0.55, c.y + r * 0.8),
-    ];
-    p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-}
-
-pub fn pause(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let h = size * 0.64;
-    let w = 2.2;
-    let gap = size * 0.16;
-    p.rect_filled(
-        Rect::from_center_size(pos2(c.x - gap, c.y), vec2(w, h)),
-        CornerRadius::same(1),
-        color,
-    );
-    p.rect_filled(
-        Rect::from_center_size(pos2(c.x + gap, c.y), vec2(w, h)),
-        CornerRadius::same(1),
-        color,
-    );
-}
-
-pub fn close(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.28;
-    p.line_segment(
-        [pos2(c.x - r, c.y - r), pos2(c.x + r, c.y + r)],
-        Stroke::new(SW, color),
-    );
-    p.line_segment(
-        [pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)],
-        Stroke::new(SW, color),
-    );
-}
-
-pub fn folder(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let w = size * 0.72;
-    let h = size * 0.54;
-    let body = Rect::from_center_size(pos2(c.x, c.y + 1.0), vec2(w, h));
-    p.rect_stroke(
-        body,
-        CornerRadius::same(2),
-        Stroke::new(SW, color),
-        StrokeKind::Inside,
-    );
-    p.rect_filled(
-        Rect::from_min_size(pos2(body.min.x, body.min.y - 2.5), vec2(w * 0.44, 2.5)),
-        CornerRadius::same(1),
-        color,
-    );
-}
-
-pub fn plus(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.34;
-    p.line_segment(
-        [pos2(c.x - r, c.y), pos2(c.x + r, c.y)],
-        Stroke::new(SW, color),
-    );
-    p.line_segment(
-        [pos2(c.x, c.y - r), pos2(c.x, c.y + r)],
-        Stroke::new(SW, color),
-    );
-}
-
-pub fn check(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let r = size * 0.32;
-    p.add(Shape::line(
-        vec![
-            pos2(c.x - r, c.y + r * 0.05),
-            pos2(c.x - r * 0.2, c.y + r * 0.8),
-            pos2(c.x + r, c.y - r * 0.7),
-        ],
-        Stroke::new(SW, color),
-    ));
-}
-
-pub fn dock_right(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let w = size * 0.72;
-    let h = size * 0.58;
-    let rect = Rect::from_center_size(c, vec2(w, h));
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(SW, color),
-        StrokeKind::Inside,
-    );
-    let split_x = rect.max.x - w * 0.34;
-    p.line_segment(
-        [pos2(split_x, rect.min.y), pos2(split_x, rect.max.y)],
-        Stroke::new(SW, color),
-    );
+    p.galley(pos, galley, color);
 }

@@ -24,7 +24,7 @@ Never shell out to Python, `winetricks`, `protontricks`, or external BitTorrent 
 
 ## 3. UI Design & Architecture Consistency
 
-Telekinesis's `crates/tk-ui` frontend combines layout hierarchy from **LongshotLauncher (`9b3d202b`)**, component/spacing discipline from **Astryx**, and spatial launcher organization from **Epic Games Launcher**, implemented in pure-Rust `eframe`/`egui` (`theme.rs`, `icons.rs`, `widgets.rs`, `view_model.rs`, `backend.rs`, `app.rs`):
+Telekinesis's `crates/tk-ui` frontend uses **Dōri's installer (`douri-installer`)** as its frameless window & Phosphor icon base, combined with **LongshotLauncher (`9b3d202b`)** card density and **Astryx** component/spacing discipline, implemented in pure-Rust `eframe`/`egui` (`theme.rs`, `icons.rs`, `widgets.rs`, `view_model.rs`, `backend.rs`, `app.rs`):
 
 - **Surfaces**: `#121214` (deep canvas), `#18181a` (primary surface), `#1f1f24` (elevated inspector/modals/sidebar), `#2a2a30` (interactive pills/controls), `#34343c` (hover & `1px` hairline borders).
 - **Accents**: `#1269cc` (primary action), `#6d9ac7` (secondary), `#51eefc` (telemetry & focus highlight), `#ffffff` / `#b4b4bc` / `#7c7c86` (text hierarchy).

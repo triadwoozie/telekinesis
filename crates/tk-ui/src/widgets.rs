@@ -1,9 +1,50 @@
-//! Astryx + LongshotLauncher inspired reusable egui widgets.
+//! Dori installer & Astryx-translated egui widgets using Phosphor icons.
+#![allow(dead_code)]
+
 use crate::{icons, theme};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
+    Align2, Color32, CornerRadius, FontId, Painter, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
+
+/// Dori-style high-contrast white primary button (used in installer/onboarding).
+pub fn dori_white_button(ui: &mut Ui, glyph: Option<&str>, label: &str, width: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let bg = if resp.is_pointer_button_down_on() {
+        Color32::from_rgb(0xdc, 0xdf, 0xe4)
+    } else if resp.hovered() {
+        theme::DORI_BTN_WHITE_HOVER
+    } else {
+        theme::DORI_BTN_WHITE
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(8), bg);
+    if let Some(g) = glyph {
+        icons::paint_glyph(
+            p,
+            pos2(rect.center().x - 28.0, rect.center().y),
+            g,
+            14.0,
+            theme::DORI_BTN_DARK_INK,
+        );
+        p.text(
+            pos2(rect.center().x + 10.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            theme::DORI_BTN_DARK_INK,
+        );
+    } else {
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            theme::DORI_BTN_DARK_INK,
+        );
+    }
+    resp
+}
 
 pub fn primary_button(ui: &mut Ui, label: &str, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -64,22 +105,51 @@ pub fn secondary_button(ui: &mut Ui, label: &str, width: f32) -> Response {
     resp
 }
 
-pub fn icon_button(
-    ui: &mut Ui,
-    size: Vec2,
-    active: bool,
-    tooltip: &str,
-    paint_icon: impl FnOnce(&Painter, Pos2, f32, Color32),
-) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let bg = if active {
-        theme::ACCENT_PRIMARY
+/// Top navigation pill tab (matching the rounded `Library` pill in the webp reference).
+pub fn top_nav_pill(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(12.5),
+        theme::TEXT_PRIMARY,
+    );
+    let width = galley.size().x + 38.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, theme::RADIUS_CONTROL, theme::CONTROL_BG);
+        p.rect_stroke(
+            rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::BORDER),
+            StrokeKind::Inside,
+        );
     } else if resp.hovered() {
+        p.rect_filled(rect, theme::RADIUS_CONTROL, theme::SURFACE_BG);
+    }
+    let fg = if active || resp.hovered() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    icons::paint_glyph(p, pos2(rect.min.x + 15.0, rect.center().y), glyph, 14.0, fg);
+    p.text(
+        pos2(rect.min.x + 28.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    resp
+}
+
+pub fn icon_button(ui: &mut Ui, size: Vec2, active: bool, tooltip: &str, glyph: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let bg = if active || resp.hovered() {
         theme::CONTROL_HOVER
     } else {
         theme::CONTROL_BG
     };
-    let border = if resp.hovered() {
+    let border = if active || resp.hovered() {
         theme::ACCENT_TELEMETRY
     } else {
         theme::BORDER
@@ -97,24 +167,36 @@ pub fn icon_button(
     } else {
         theme::TEXT_SECONDARY
     };
-    paint_icon(p, rect.center(), size.y * 0.56, fg);
+    icons::paint_glyph(p, rect.center(), glyph, size.y * 0.52, fg);
     resp.on_hover_text(tooltip)
 }
 
-pub fn sub_tab(ui: &mut Ui, label: &str, count: Option<usize>, active: bool) -> Response {
-    let text = match count {
-        Some(n) => format!("{label}  {n}"),
-        None => label.to_string(),
+/// Dori-style circular window caption button (`Minimize`, `Maximize`, `Close`).
+pub fn caption_circle_button(ui: &mut Ui, glyph: &str, is_close: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let bg = if resp.hovered() {
+        if is_close {
+            Color32::from_rgb(0xc4, 0x2b, 0x1c)
+        } else {
+            Color32::from_rgb(0x2b, 0x2f, 0x38)
+        }
+    } else {
+        Color32::from_rgb(0x21, 0x24, 0x2b)
     };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), 12.0, bg);
+    icons::paint_glyph(p, rect.center(), glyph, 12.5, theme::TEXT_PRIMARY);
+    resp.on_hover_text(tooltip)
+}
+
+pub fn sub_tab(ui: &mut Ui, label: &str, active: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(
-        text.clone(),
-        FontId::proportional(12.5),
+        label.to_string(),
+        FontId::proportional(13.0),
         theme::TEXT_PRIMARY,
     );
-    let width = galley.size().x + 18.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-    let p = ui.painter();
-
+    let width = galley.size().x + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
     let color = if active {
         theme::TEXT_PRIMARY
     } else if resp.hovered() {
@@ -122,45 +204,37 @@ pub fn sub_tab(ui: &mut Ui, label: &str, count: Option<usize>, active: bool) -> 
     } else {
         theme::TEXT_MUTED
     };
-    p.text(
+    ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(12.5),
+        label,
+        FontId::proportional(13.0),
         color,
     );
-    if active {
-        p.line_segment(
-            [
-                pos2(rect.min.x + 4.0, rect.max.y - 1.5),
-                pos2(rect.max.x - 4.0, rect.max.y - 1.5),
-            ],
-            Stroke::new(2.0_f32, theme::ACCENT_PRIMARY),
-        );
-    }
     resp
 }
 
 pub fn pill_search_bar(ui: &mut Ui, query: &mut String, width: f32, placeholder: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, theme::RADIUS_PILL, theme::CONTROL_BG);
+    p.rect_filled(rect, theme::RADIUS_PILL, theme::SURFACE_BG);
     p.rect_stroke(
         rect,
         theme::RADIUS_PILL,
         Stroke::new(1.0_f32, theme::BORDER),
         StrokeKind::Inside,
     );
-    icons::search(
+    icons::paint_glyph(
         p,
-        pos2(rect.min.x + 15.0, rect.center().y),
-        14.0,
+        pos2(rect.min.x + 16.0, rect.center().y),
+        icons::MAGNIFYING_GLASS,
+        13.5,
         theme::TEXT_MUTED,
     );
 
     let edit_rect = Rect::from_min_max(
-        pos2(rect.min.x + 28.0, rect.min.y + 3.0),
-        pos2(rect.max.x - 26.0, rect.max.y - 3.0),
+        pos2(rect.min.x + 30.0, rect.min.y + 4.0),
+        pos2(rect.max.x - 26.0, rect.max.y - 4.0),
     );
     ui.put(
         edit_rect,
@@ -173,10 +247,11 @@ pub fn pill_search_bar(ui: &mut Ui, query: &mut String, width: f32, placeholder:
         let clear_rect =
             Rect::from_center_size(pos2(rect.max.x - 14.0, rect.center().y), vec2(18.0, 18.0));
         let clear_resp = ui.interact(clear_rect, ui.id().with("search_clear"), Sense::click());
-        icons::close(
+        icons::paint_glyph(
             ui.painter(),
             clear_rect.center(),
-            12.0,
+            icons::X,
+            11.5,
             if clear_resp.hovered() {
                 theme::TEXT_PRIMARY
             } else {
@@ -219,7 +294,13 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
         StrokeKind::Inside,
     );
     if *checked {
-        icons::check(p, box_rect.center(), 12.0, theme::TEXT_PRIMARY);
+        icons::paint_glyph(
+            p,
+            box_rect.center(),
+            icons::CHECK,
+            11.0,
+            theme::TEXT_PRIMARY,
+        );
     }
     p.text(
         pos2(box_rect.max.x + 8.0, rect.center().y),
@@ -286,11 +367,17 @@ pub fn disclosure_row(ui: &mut Ui, open: &mut bool, label: &str) -> Response {
     } else {
         theme::TEXT_SECONDARY
     };
-    if *open {
-        icons::chevron_down(p, pos2(rect.min.x + 8.0, rect.center().y), 12.0, color);
-    } else {
-        icons::chevron_right(p, pos2(rect.min.x + 8.0, rect.center().y), 12.0, color);
-    }
+    icons::paint_glyph(
+        p,
+        pos2(rect.min.x + 8.0, rect.center().y),
+        if *open {
+            icons::CARET_DOWN
+        } else {
+            icons::CARET_RIGHT
+        },
+        11.5,
+        color,
+    );
     p.text(
         pos2(rect.min.x + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -369,7 +456,7 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
         return;
     }
     let count = samples.len();
-    let pts: Vec<Pos2> = samples
+    let pts: Vec<egui::Pos2> = samples
         .iter()
         .enumerate()
         .map(|(i, &val)| {

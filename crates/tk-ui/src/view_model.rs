@@ -106,12 +106,6 @@ pub struct LibraryFilter {
     pub installing_only: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InspectorTab {
-    Inspector,
-    Activity,
-}
-
 #[derive(Debug, Clone)]
 pub struct PreFlightState {
     pub source_input: String,

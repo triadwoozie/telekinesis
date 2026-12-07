@@ -48,10 +48,10 @@ cargo run -p tk-ui
 
 Telekinesis draws architectural inspiration, UI patterns, and core capabilities from the following projects:
 
+- **Dōri** (`douri-installer` / `prowave-app`) — Base frameless installer window shell, dark slate palette, high-contrast button treatments, and Phosphor icon font integration.
 - **LongshotLauncher** (`https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/` at commit `9b3d202b`) — Launcher layout hierarchy, card density, tabular numeric styling, and onboarding ergonomics.
-- **Astryx** (`https://github.com/meta/astryx`) — Surface layering, spacing rhythm, minimal chrome, disclosure idioms, and control state discipline.
-- **Dōri** (`prowave-app` / `douri-installer`) — Initial dark charcoal palette and installer workflow reference.
-- **Epic Games Launcher** — Spatial organization for the library sub-header, 6-column cover grid, bottom status bar, and two-column downloads telemetry layout.
+- **Astryx** (`https://github.com/meta/astryx`) — Surface layering, spacing rhythm, minimal chrome, disclosure idioms, and control state discipline translated into `eframe`/`egui`.
+- **Phosphor Icons** (`egui-phosphor`) — Symbolic vector icon font family used across navigation, controls, and status bars.
 - **Core Rust Ecosystem**: `eframe` / `egui`, `librqbit`, `pelite`, `sysinfo`, `reflink-copy`, `rusqlite`, `reqwest`, `tokio`, `md-5`, `sha2`, `tar`, `xz2`, `flate2`.
 - **Linux Gaming Tooling**: `GE-Proton` (GloriousEggroll), `Proton-CachyOS` (CachyOS), `umu-launcher`, `Gamescope`, `MangoHud`, and `fuse-overlayfs`.
 

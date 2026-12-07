@@ -1,7 +1,7 @@
 use crate::backend::{BackendCommand, BackendHandle, PrefixStats, UiEvent, spawn_backend};
 use crate::view_model::{
-    InspectorTab, LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy,
-    ViewMode, active_jobs, filter_and_sort_games, recent_games,
+    LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy, ViewMode,
+    active_jobs, filter_and_sort_games, recent_games,
 };
 use crate::{icons, theme, widgets};
 use egui::{
@@ -21,8 +21,6 @@ use tk_platform::deps::curated_runtimes;
 pub struct TelekinesisApp {
     backend: BackendHandle,
     nav: NavHistory,
-    right_dock_open: bool,
-    inspector_tab: InspectorTab,
 
     category: LibraryCategory,
     view_mode: ViewMode,
@@ -39,7 +37,8 @@ pub struct TelekinesisApp {
     running_ids: HashSet<String>,
     prefix_stats: PrefixStats,
 
-    selected_game_id: Option<String>,
+    /// Slide-over inspector drawer (hidden by default so 7-col grid spans full width).
+    inspector_game_id: Option<String>,
     deps_cache: HashMap<String, Vec<PrefixDependency>>,
     snaps_cache: HashMap<String, Vec<GameSnapshot>>,
     defender_cache: HashMap<String, DefenderStatus>,
@@ -69,6 +68,7 @@ pub struct TelekinesisApp {
 
 impl TelekinesisApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        icons::install_phosphor_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
@@ -85,8 +85,6 @@ impl TelekinesisApp {
         Self {
             backend,
             nav: NavHistory::default(),
-            right_dock_open: true,
-            inspector_tab: InspectorTab::Inspector,
             category: LibraryCategory::AllGames,
             view_mode: ViewMode::Grid,
             sort_by: SortBy::RecentlyPlayed,
@@ -103,7 +101,7 @@ impl TelekinesisApp {
                 base_template_bytes: 0,
                 per_game_bytes: HashMap::new(),
             },
-            selected_game_id: None,
+            inspector_game_id: None,
             deps_cache: HashMap::new(),
             snaps_cache: HashMap::new(),
             defender_cache: HashMap::new(),
@@ -177,13 +175,6 @@ impl TelekinesisApp {
                     self.runners = runners;
                     self.drives = drives;
                     self.prefix_stats = prefix_stats;
-                    if self.selected_game_id.is_none()
-                        && let Some(first) = self.games.first()
-                    {
-                        let gid = first.game_id.clone();
-                        self.selected_game_id = Some(gid.clone());
-                        self.send_cmd(BackendCommand::LoadGameDetails { game_id: gid });
-                    }
                 }
                 UiEvent::RepackResolved(res) => {
                     if let Some(modal) = self.preflight.as_mut() {
@@ -209,11 +200,6 @@ impl TelekinesisApp {
                 }
                 UiEvent::GamesUpdated(games) => {
                     self.games = games;
-                    if self.selected_game_id.is_none()
-                        && let Some(first) = self.games.first()
-                    {
-                        self.selected_game_id = Some(first.game_id.clone());
-                    }
                 }
                 UiEvent::RunnersUpdated(runners) => {
                     self.runners = runners;
@@ -285,37 +271,32 @@ impl TelekinesisApp {
         Some(tex)
     }
 
-    fn render_top_chrome(&mut self, root_ui: &mut Ui) {
+    fn render_top_chrome(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
         let active_count = active_jobs(&self.jobs).len();
 
         egui::Panel::top("tk_top_chrome")
-            .exact_size(42.0)
+            .exact_size(44.0)
             .frame(
                 Frame::new()
-                    .fill(theme::SURFACE_BG)
-                    .inner_margin(Margin::symmetric(12, 6))
+                    .fill(theme::CHROME_BG)
+                    .inner_margin(Margin::symmetric(14, 6))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
             .show_inside(root_ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let (mark_rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                    icons::telekinesis_mark(
-                        ui.painter(),
-                        mark_rect.center(),
-                        20.0,
-                        theme::ACCENT_TELEMETRY,
-                        theme::TEXT_PRIMARY,
-                    );
-                    ui.add_space(4.0);
+                let titlebar_rect = ui.max_rect();
+                let drag_resp = ui.interact(
+                    titlebar_rect,
+                    ui.id().with("tk_titlebar_drag"),
+                    Sense::drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
 
-                    if widgets::icon_button(
-                        ui,
-                        vec2(26.0, 26.0),
-                        false,
-                        "Back",
-                        icons::chevron_left,
-                    )
-                    .clicked()
+                ui.horizontal_centered(|ui| {
+                    // Back / Forward navigation (matching webp left arrows)
+                    if widgets::icon_button(ui, vec2(26.0, 26.0), false, "Back", icons::CARET_LEFT)
+                        .clicked()
                         && self.nav.can_back()
                     {
                         self.nav.back();
@@ -325,7 +306,7 @@ impl TelekinesisApp {
                         vec2(26.0, 26.0),
                         false,
                         "Forward",
-                        icons::chevron_right,
+                        icons::CARET_RIGHT,
                     )
                     .clicked()
                         && self.nav.can_forward()
@@ -340,18 +321,22 @@ impl TelekinesisApp {
                     } else {
                         "Downloads".to_string()
                     };
-                    for (route, label) in [
-                        (NavRoute::Library, "Library".to_string()),
-                        (NavRoute::Downloads, dl_label),
+                    for (route, glyph, label) in [
+                        (
+                            NavRoute::Library,
+                            icons::SQUARES_FOUR,
+                            "Library".to_string(),
+                        ),
+                        (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, dl_label),
                         (
                             NavRoute::RunnersAndPrefixes,
+                            icons::CPU,
                             "Runners & Prefixes".to_string(),
                         ),
-                        (NavRoute::Settings, "Settings".to_string()),
+                        (NavRoute::Settings, icons::GEAR, "Settings".to_string()),
                     ] {
                         let active = self.nav.current() == route;
-                        let resp = widgets::sub_tab(ui, &label, None, active);
-                        if resp.clicked() {
+                        if widgets::top_nav_pill(ui, glyph, &label, active).clicked() {
                             self.nav.push(route);
                             if route == NavRoute::RunnersAndPrefixes {
                                 self.send_cmd(BackendCommand::RefreshPrefixStats);
@@ -360,24 +345,23 @@ impl TelekinesisApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(
-                            ui,
-                            vec2(28.0, 28.0),
-                            self.right_dock_open,
-                            "Toggle Inspector / Activity Dock",
-                            icons::dock_right,
-                        )
-                        .clicked()
+                        // Dori-style window caption circles
+                        if widgets::caption_circle_button(ui, icons::X, true, "Close").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if widgets::caption_circle_button(ui, icons::SQUARE, false, "Maximize")
+                            .clicked()
                         {
-                            self.right_dock_open = !self.right_dock_open;
+                            let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                        }
+                        if widgets::caption_circle_button(ui, icons::MINUS, false, "Minimize")
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
-                        ui.add_space(4.0);
-                        if widgets::primary_button(ui, "+ Add Repack", 116.0).clicked() {
-                            self.open_preflight_with(None);
-                        }
-
-                        ui.add_space(6.0);
+                        ui.add_space(10.0);
                         let hw_label = if cfg!(target_os = "windows") {
                             "Defender: Active"
                         } else {
@@ -396,6 +380,7 @@ impl TelekinesisApp {
 
     fn render_bottom_bar(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
         let active = active_jobs(&self.jobs);
+        let has_active = !active.is_empty();
         let dl_now = self.dl_history.back().copied().unwrap_or(0.0);
         let center_text = if let Some(first) = active.first() {
             format!(
@@ -405,89 +390,100 @@ impl TelekinesisApp {
                 first.progress * 100.0
             )
         } else {
-            "Downloads · Idle".to_string()
+            "Downloads".to_string()
         };
-
-        let ge_ver = self
-            .runners
-            .iter()
-            .find(|r| r.kind == RunnerKind::GeProton && r.is_active)
-            .map(|r| r.version.as_str())
-            .unwrap_or("GE-Proton10-26");
-        let cachy_ver = self
-            .runners
-            .iter()
-            .find(|r| r.kind == RunnerKind::ProtonCachyOs && r.is_active)
-            .map(|r| r.version.as_str())
-            .unwrap_or("Proton-CachyOS");
 
         let mut recent_btn_rect = Rect::NOTHING;
 
         egui::Panel::bottom("tk_bottom_bar")
-            .exact_size(30.0)
+            .exact_size(34.0)
             .frame(
                 Frame::new()
-                    .fill(theme::SURFACE_BG)
-                    .inner_margin(Margin::symmetric(12, 4))
+                    .fill(theme::CHROME_BG)
+                    .inner_margin(Margin::symmetric(14, 4))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
             .show_inside(root_ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(82.0, 22.0), Sense::click());
+                    // Left: Recent v
+                    let (r, resp) = ui.allocate_exact_size(vec2(92.0, 24.0), Sense::click());
                     recent_btn_rect = r;
                     let p = ui.painter();
                     if resp.hovered() || self.recent_popover_open {
                         p.rect_filled(r, theme::RADIUS_CARD, theme::CONTROL_HOVER);
                     }
-                    p.text(
-                        pos2(r.min.x + 8.0, r.center().y),
-                        Align2::LEFT_CENTER,
-                        "Recent",
-                        FontId::proportional(11.5),
+                    icons::paint_glyph(
+                        p,
+                        pos2(r.min.x + 12.0, r.center().y),
+                        icons::CLOCK_COUNTER_CLOCKWISE,
+                        13.0,
                         theme::TEXT_SECONDARY,
                     );
-                    icons::chevron_up(
+                    p.text(
+                        pos2(r.min.x + 24.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        "Recent",
+                        FontId::proportional(12.0),
+                        theme::TEXT_SECONDARY,
+                    );
+                    icons::paint_glyph(
                         p,
-                        pos2(r.max.x - 12.0, r.center().y),
-                        10.0,
+                        pos2(r.max.x - 10.0, r.center().y),
+                        icons::CARET_UP,
+                        10.5,
                         theme::TEXT_MUTED,
                     );
                     if resp.clicked() {
                         self.recent_popover_open = !self.recent_popover_open;
                     }
 
-                    ui.add_space(12.0);
-                    let dl_resp = ui.add(
-                        egui::Button::new(RichText::new(center_text).size(11.5).color(
-                            if active.is_empty() {
-                                theme::TEXT_MUTED
-                            } else {
-                                theme::ACCENT_TELEMETRY
-                            },
-                        ))
-                        .frame(false),
+                    // Center: Downloads status
+                    let avail = ui.available_width();
+                    let center_x_pad = ((avail - 160.0) * 0.5 - 100.0).max(16.0);
+                    ui.add_space(center_x_pad);
+                    let (dl_r, dl_resp) = ui.allocate_exact_size(vec2(180.0, 24.0), Sense::click());
+                    let dl_color = if has_active {
+                        theme::ACCENT_TELEMETRY
+                    } else {
+                        theme::TEXT_SECONDARY
+                    };
+                    icons::paint_glyph(
+                        ui.painter(),
+                        pos2(dl_r.center().x - 42.0, dl_r.center().y),
+                        icons::DOWNLOAD_SIMPLE,
+                        13.0,
+                        dl_color,
+                    );
+                    ui.painter().text(
+                        pos2(dl_r.center().x + 8.0, dl_r.center().y),
+                        Align2::CENTER_CENTER,
+                        center_text,
+                        FontId::proportional(12.0),
+                        dl_color,
                     );
                     if dl_resp.clicked() {
                         self.nav.push(NavRoute::Downloads);
                     }
 
-                    if let Some(toast) = &self.toast_text {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(toast)
-                                .size(11.5)
-                                .color(theme::ACCENT_SECONDARY),
-                        );
-                    }
-
+                    // Right: version + Add Repack pill (matching webp bottom-right layout)
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("v0.1.0").size(11.5).color(theme::TEXT_MUTED));
+                        if widgets::primary_button(ui, "+ Add Repack", 112.0).clicked() {
+                            self.open_preflight_with(None);
+                        }
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("{ge_ver} / {cachy_ver}"))
+                            RichText::new("Telekinesis 0.1.0")
                                 .size(11.5)
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::TEXT_MUTED),
                         );
+                        if let Some(toast) = &self.toast_text {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(toast)
+                                    .size(11.5)
+                                    .color(theme::ACCENT_SECONDARY),
+                            );
+                        }
                     });
                 });
             });
@@ -503,12 +499,12 @@ impl TelekinesisApp {
                         .fill(theme::ELEVATED_BG)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
                         .corner_radius(theme::RADIUS_CONTROL)
-                        .inner_margin(Margin::same(8))
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(250.0);
                             ui.label(
                                 RichText::new("Recent Games")
-                                    .size(12.0)
+                                    .size(12.5)
                                     .strong()
                                     .color(theme::TEXT_PRIMARY),
                             );
@@ -518,7 +514,7 @@ impl TelekinesisApp {
                             if recents.is_empty() {
                                 ui.label(
                                     RichText::new("No games launched yet.")
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(theme::TEXT_MUTED),
                                 );
                             } else {
@@ -548,409 +544,320 @@ impl TelekinesisApp {
         }
     }
 
-    fn render_right_dock(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
-        if !self.right_dock_open {
-            return;
-        }
-
-        egui::Panel::right("tk_right_dock")
-            .exact_size(310.0)
-            .frame(
-                Frame::new()
-                    .fill(theme::ELEVATED_BG)
-                    .inner_margin(Margin::same(12))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
-            )
-            .show_inside(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    if widgets::sub_tab(
-                        ui,
-                        "Inspector",
-                        None,
-                        self.inspector_tab == InspectorTab::Inspector,
-                    )
-                    .clicked()
-                    {
-                        self.inspector_tab = InspectorTab::Inspector;
-                    }
-                    if widgets::sub_tab(
-                        ui,
-                        "Activity",
-                        Some(active_jobs(&self.jobs).len()),
-                        self.inspector_tab == InspectorTab::Activity,
-                    )
-                    .clicked()
-                    {
-                        self.inspector_tab = InspectorTab::Activity;
-                    }
-                });
-                ui.separator();
-
-                ScrollArea::vertical().show(ui, |ui| match self.inspector_tab {
-                    InspectorTab::Inspector => self.render_inspector_tab(ctx, ui),
-                    InspectorTab::Activity => self.render_activity_tab(ui),
-                });
-            });
-    }
-
-    fn render_inspector_tab(&mut self, ctx: &egui::Context, ui: &mut Ui) {
-        let Some(selected_id) = self.selected_game_id.clone() else {
-            ui.add_space(24.0);
-            ui.label(
-                RichText::new("Select a game card to inspect its Proton runner, FSR 4 flags, Wine dependencies, and CoW snapshots.")
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
-            );
+    fn render_inspector_drawer(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
+        let Some(selected_id) = self.inspector_game_id.clone() else {
             return;
         };
-
         let Some(mut game) = self
             .games
             .iter()
             .find(|g| g.game_id == selected_id)
             .cloned()
         else {
+            self.inspector_game_id = None;
             return;
         };
 
-        if let Some(hero) = self.load_hero_texture(ctx, &game) {
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
-            ui.painter().image(
-                hero.id(),
-                rect,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-            ui.painter().rect_stroke(
-                rect,
-                theme::RADIUS_CARD,
-                Stroke::new(1.0_f32, theme::BORDER),
-                StrokeKind::Inside,
-            );
-            ui.add_space(8.0);
-        }
-
-        ui.label(
-            RichText::new(&game.title)
-                .size(15.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        let meta_line = format!(
-            "v{} · AppID {}",
-            game.file_version.as_deref().unwrap_or("1.0"),
-            game.steam_app_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "Local".to_string())
-        );
-        ui.label(RichText::new(meta_line).size(11.5).color(theme::TEXT_MUTED));
-        ui.add_space(8.0);
-
-        let is_running = self.running_ids.contains(&game.game_id);
-        ui.horizontal(|ui| {
-            let play_w = (ui.available_width() - 36.0).max(120.0);
-            let label = if is_running { "Running" } else { "Play" };
-            if widgets::primary_button(ui, label, play_w).clicked() && !is_running {
-                self.send_cmd(BackendCommand::LaunchGame {
-                    game_id: game.game_id.clone(),
-                });
-            }
-            if widgets::icon_button(
-                ui,
-                vec2(30.0, 30.0),
-                false,
-                "Open Install Folder",
-                icons::folder,
+        egui::Panel::right("tk_inspector_drawer")
+            .exact_size(320.0)
+            .frame(
+                Frame::new()
+                    .fill(theme::ELEVATED_BG)
+                    .inner_margin(Margin::same(14))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
-            .clicked()
-            {
-                let _ = std::process::Command::new(if cfg!(target_os = "windows") {
-                    "explorer"
-                } else {
-                    "xdg-open"
-                })
-                .arg(&game.install_dir)
-                .spawn();
-            }
-        });
-
-        let mut fav = self.favorites.contains(&game.game_id);
-        if widgets::checkbox(ui, &mut fav, "Favorite").clicked() {
-            if fav {
-                self.favorites.insert(game.game_id.clone());
-            } else {
-                self.favorites.remove(&game.game_id);
-            }
-        }
-
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("Runtime & Upscaling")
-                .size(12.0)
-                .strong()
-                .color(theme::TEXT_SECONDARY),
-        );
-        ui.add_space(4.0);
-
-        let mut changed = false;
-        egui::ComboBox::from_id_salt("insp_runner")
-            .selected_text(&game.runner_id)
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for r in &self.runners {
-                    if ui
-                        .selectable_value(
-                            &mut game.runner_id,
-                            r.runner_id.clone(),
-                            format!("{} ({})", r.kind.as_str(), r.version),
+            .show_inside(root_ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Game Inspector")
+                            .size(13.0)
+                            .strong()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(
+                            ui,
+                            vec2(24.0, 24.0),
+                            false,
+                            "Close Inspector",
+                            icons::X,
                         )
-                        .changed()
-                    {
+                        .clicked()
+                        {
+                            self.inspector_game_id = None;
+                        }
+                    });
+                });
+                ui.separator();
+
+                ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(hero) = self.load_hero_texture(ctx, &game) {
+                        let (rect, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+                        ui.painter().image(
+                            hero.id(),
+                            rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            theme::RADIUS_CARD,
+                            Stroke::new(1.0_f32, theme::BORDER),
+                            StrokeKind::Inside,
+                        );
+                        ui.add_space(8.0);
+                    }
+
+                    ui.label(
+                        RichText::new(&game.title)
+                            .size(16.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "v{} · AppID {}",
+                            game.file_version.as_deref().unwrap_or("1.0"),
+                            game.steam_app_id
+                                .map(|id| id.to_string())
+                                .unwrap_or_else(|| "Local".to_string())
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(10.0);
+
+                    let is_running = self.running_ids.contains(&game.game_id);
+                    ui.horizontal(|ui| {
+                        let play_w = (ui.available_width() - 38.0).max(120.0);
+                        if widgets::dori_white_button(
+                            ui,
+                            Some(icons::PLAY),
+                            if is_running { "Running" } else { "Play" },
+                            play_w,
+                        )
+                        .clicked()
+                            && !is_running
+                        {
+                            self.send_cmd(BackendCommand::LaunchGame {
+                                game_id: game.game_id.clone(),
+                            });
+                        }
+                        if widgets::icon_button(
+                            ui,
+                            vec2(32.0, 34.0),
+                            false,
+                            "Open Install Folder",
+                            icons::FOLDER_OPEN,
+                        )
+                        .clicked()
+                        {
+                            let _ = std::process::Command::new(if cfg!(target_os = "windows") {
+                                "explorer"
+                            } else {
+                                "xdg-open"
+                            })
+                            .arg(&game.install_dir)
+                            .spawn();
+                        }
+                    });
+
+                    let mut fav = self.favorites.contains(&game.game_id);
+                    if widgets::checkbox(ui, &mut fav, "Favorite").clicked() {
+                        if fav {
+                            self.favorites.insert(game.game_id.clone());
+                        } else {
+                            self.favorites.remove(&game.game_id);
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("Runner & Upscaling")
+                            .size(12.0)
+                            .strong()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    let mut changed = false;
+                    egui::ComboBox::from_id_salt("insp_runner")
+                        .selected_text(&game.runner_id)
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for r in &self.runners {
+                                if ui
+                                    .selectable_value(
+                                        &mut game.runner_id,
+                                        r.runner_id.clone(),
+                                        format!("{} ({})", r.kind.as_str(), r.version),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+
+                    let mut fsr4_on = game.fsr4_mode != Fsr4Mode::Off;
+                    if widgets::toggle_switch(ui, &mut fsr4_on, "FSR 4 Upgrade").clicked() {
+                        game.fsr4_mode = if fsr4_on {
+                            Fsr4Mode::Rdna4
+                        } else {
+                            Fsr4Mode::Off
+                        };
                         changed = true;
                     }
-                }
-            });
-
-        let mut fsr4_on = game.fsr4_mode != Fsr4Mode::Off;
-        if widgets::toggle_switch(ui, &mut fsr4_on, "FSR 4 Upgrade").clicked() {
-            game.fsr4_mode = if fsr4_on {
-                Fsr4Mode::Rdna4
-            } else {
-                Fsr4Mode::Off
-            };
-            changed = true;
-        }
-        if fsr4_on {
-            egui::ComboBox::from_id_salt("insp_fsr4_arch")
-                .selected_text(game.fsr4_mode.as_str())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for m in [Fsr4Mode::Rdna4, Fsr4Mode::Rdna3] {
-                        if ui
-                            .selectable_value(&mut game.fsr4_mode, m, m.as_str())
-                            .changed()
+                    if fsr4_on {
+                        egui::ComboBox::from_id_salt("insp_fsr4_arch")
+                            .selected_text(game.fsr4_mode.as_str())
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for m in [Fsr4Mode::Rdna4, Fsr4Mode::Rdna3] {
+                                    if ui
+                                        .selectable_value(&mut game.fsr4_mode, m, m.as_str())
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        if widgets::toggle_switch(ui, &mut game.fsr4_indicator, "FSR 4 Indicator")
+                            .clicked()
                         {
                             changed = true;
                         }
                     }
-                });
-            if widgets::toggle_switch(ui, &mut game.fsr4_indicator, "FSR 4 Indicator").clicked() {
-                changed = true;
-            }
-        }
-        if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope").clicked() {
-            changed = true;
-        }
-        if game.gamescope_enabled && ui.text_edit_singleline(&mut game.gamescope_args).changed() {
-            changed = true;
-        }
-        if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked() {
-            changed = true;
-        }
-        if changed {
-            self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
-        }
+                    if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope")
+                        .clicked()
+                    {
+                        changed = true;
+                    }
+                    if game.gamescope_enabled
+                        && ui.text_edit_singleline(&mut game.gamescope_args).changed()
+                    {
+                        changed = true;
+                    }
+                    if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked()
+                    {
+                        changed = true;
+                    }
+                    if changed {
+                        self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+                    }
 
-        #[cfg(target_os = "windows")]
-        {
-            ui.add_space(10.0);
-            let def = self.defender_cache.get(&game.game_id);
-            let excluded = def.is_some_and(|d| d.path_excluded);
-            Frame::new()
-                .fill(theme::SURFACE_BG)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(theme::RADIUS_CONTROL)
-                .inner_margin(Margin::same(8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Windows Defender").strong().size(12.0));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let btn_label = if excluded {
-                                "Remove Exclusion"
-                            } else {
-                                "Add Exclusion"
-                            };
-                            if ui.small_button(btn_label).clicked() {
-                                self.send_cmd(BackendCommand::SetDefenderExclusion {
-                                    game_id: game.game_id.clone(),
-                                    path: game.install_dir.clone(),
-                                    exclude: !excluded,
+                    #[cfg(target_os = "windows")]
+                    {
+                        ui.add_space(10.0);
+                        let def = self.defender_cache.get(&game.game_id);
+                        let excluded = def.is_some_and(|d| d.path_excluded);
+                        Frame::new()
+                            .fill(theme::SURFACE_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(theme::RADIUS_CONTROL)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Windows Defender").strong().size(12.0));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .small_button(if excluded {
+                                                "Remove Exclusion"
+                                            } else {
+                                                "Add Exclusion"
+                                            })
+                                            .clicked()
+                                        {
+                                            self.send_cmd(BackendCommand::SetDefenderExclusion {
+                                                game_id: game.game_id.clone(),
+                                                path: game.install_dir.clone(),
+                                                exclude: !excluded,
+                                            });
+                                        }
+                                    });
                                 });
-                            }
-                        });
-                    });
-                    ui.label(
-                        RichText::new(
-                            def.map(|d| d.detail.as_str())
-                                .unwrap_or("Checking exclusion status..."),
-                        )
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                    );
-                });
-        }
-
-        ui.add_space(10.0);
-        let deps = self
-            .deps_cache
-            .get(&game.game_id)
-            .cloned()
-            .unwrap_or_default();
-        Frame::new()
-            .fill(theme::SURFACE_BG)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(theme::RADIUS_CONTROL)
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Wine Dependencies").strong().size(12.0));
-                        ui.label(
-                            RichText::new(format!("{} installed", deps.len()))
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("+ Manage").clicked() {
-                            self.deps_modal_game_id = Some(game.game_id.clone());
-                        }
-                    });
-                });
-            });
-
-        ui.add_space(8.0);
-        let snaps = self
-            .snaps_cache
-            .get(&game.game_id)
-            .cloned()
-            .unwrap_or_default();
-        Frame::new()
-            .fill(theme::SURFACE_BG)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(theme::RADIUS_CONTROL)
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Build Snapshots").strong().size(12.0));
-                        ui.label(
-                            RichText::new(format!("{} CoW snapshots", snaps.len()))
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Snapshot").clicked() {
-                            self.send_cmd(BackendCommand::CreateSnapshot {
-                                game_id: game.game_id.clone(),
                             });
-                        }
-                    });
-                });
-                for s in snaps.iter().take(3) {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&s.version)
-                                .size(11.5)
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Rollback").clicked() {
-                                self.send_cmd(BackendCommand::RestoreSnapshot {
-                                    game_id: game.game_id.clone(),
-                                    snapshot_id: s.id,
+                    }
+
+                    ui.add_space(10.0);
+                    let deps = self
+                        .deps_cache
+                        .get(&game.game_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    Frame::new()
+                        .fill(theme::SURFACE_BG)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(theme::RADIUS_CONTROL)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Wine Dependencies").strong().size(12.0),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{} installed", deps.len()))
+                                            .size(11.0)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("+ Manage").clicked() {
+                                        self.deps_modal_game_id = Some(game.game_id.clone());
+                                    }
+                                });
+                            });
+                        });
+
+                    ui.add_space(8.0);
+                    let snaps = self
+                        .snaps_cache
+                        .get(&game.game_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    Frame::new()
+                        .fill(theme::SURFACE_BG)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(theme::RADIUS_CONTROL)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("Build Snapshots").strong().size(12.0));
+                                    ui.label(
+                                        RichText::new(format!("{} CoW snapshots", snaps.len()))
+                                            .size(11.0)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Snapshot").clicked() {
+                                        self.send_cmd(BackendCommand::CreateSnapshot {
+                                            game_id: game.game_id.clone(),
+                                        });
+                                    }
+                                });
+                            });
+                            for s in snaps.iter().take(3) {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&s.version)
+                                            .size(11.5)
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("Rollback").clicked() {
+                                            self.send_cmd(BackendCommand::RestoreSnapshot {
+                                                game_id: game.game_id.clone(),
+                                                snapshot_id: s.id,
+                                            });
+                                        }
+                                    });
                                 });
                             }
                         });
-                    });
-                }
+                });
             });
-    }
-
-    fn render_activity_tab(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("Active Repack Queue")
-                .size(12.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        ui.add_space(4.0);
-        let active = active_jobs(&self.jobs);
-        if active.is_empty() {
-            ui.label(
-                RichText::new("No active repack jobs.")
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
-            );
-        } else {
-            for j in active {
-                Frame::new()
-                    .fill(theme::SURFACE_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::RADIUS_CONTROL)
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(&j.title).strong().size(12.0));
-                        widgets::progress_bar(
-                            ui,
-                            j.progress,
-                            ui.available_width(),
-                            4.0,
-                            theme::ACCENT_PRIMARY,
-                        );
-                        ui.label(
-                            RichText::new(&j.status_text)
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                ui.add_space(4.0);
-            }
-        }
-
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("Running Processes (sysinfo)")
-                .size(12.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        if self.running_ids.is_empty() {
-            ui.label(
-                RichText::new("No tracked games running.")
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
-            );
-        } else {
-            for gid in &self.running_ids {
-                if let Some(g) = self.games.iter().find(|x| &x.game_id == gid) {
-                    ui.label(
-                        RichText::new(format!("{} · Running", g.title))
-                            .size(12.0)
-                            .color(theme::STATUS_OK),
-                    );
-                }
-            }
-        }
-
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new("Quick Add Magnet / .torrent")
-                .size(12.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        ui.text_edit_singleline(&mut self.quick_magnet_input);
-        ui.add_space(4.0);
-        if widgets::primary_button(ui, "Resolve", ui.available_width()).clicked()
-            && !self.quick_magnet_input.trim().is_empty()
-        {
-            let uri = self.quick_magnet_input.trim().to_string();
-            self.quick_magnet_input.clear();
-            self.open_preflight_with(Some(uri));
-        }
     }
 
     fn render_library_view(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
@@ -963,47 +870,27 @@ impl TelekinesisApp {
                     .inner_margin(Margin::ZERO),
             )
             .show_inside(root_ui, |ui| {
-                // Sub-Header Toolbar (44px)
+                // Sub-Header Toolbar (48px, matching webp strictly)
                 Frame::new()
-                    .fill(theme::SURFACE_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(Margin::symmetric(14, 6))
+                    .fill(theme::CANVAS_BG)
+                    .inner_margin(Margin::symmetric(18, 8))
                     .show(ui, |ui| {
                         ui.set_height(32.0);
                         ui.horizontal_centered(|ui| {
-                            let active_count = active_jobs(&self.jobs).len();
-                            for (cat, label, count) in [
-                                (
-                                    LibraryCategory::AllGames,
-                                    "All Games",
-                                    Some(self.games.len()),
-                                ),
-                                (
-                                    LibraryCategory::Installed,
-                                    "Installed",
-                                    Some(self.games.len()),
-                                ),
-                                (
-                                    LibraryCategory::Installing,
-                                    "Installing",
-                                    Some(active_count),
-                                ),
-                                (
-                                    LibraryCategory::Favorites,
-                                    "Favorites",
-                                    Some(self.favorites.len()),
-                                ),
-                                (LibraryCategory::Collections, "Collections", None),
+                            for (cat, label) in [
+                                (LibraryCategory::AllGames, "All Games"),
+                                (LibraryCategory::Installed, "Installed"),
+                                (LibraryCategory::Installing, "Installing"),
+                                (LibraryCategory::Favorites, "Favorites"),
+                                (LibraryCategory::Collections, "Collections"),
                             ] {
-                                if widgets::sub_tab(ui, label, count, self.category == cat)
-                                    .clicked()
-                                {
+                                if widgets::sub_tab(ui, label, self.category == cat).clicked() {
                                     self.category = cat;
                                 }
                             }
 
-                            ui.add_space(16.0);
-                            let search_w = (ui.available_width() - 250.0).clamp(200.0, 320.0);
+                            ui.add_space(24.0);
+                            let search_w = (ui.available_width() - 320.0).clamp(220.0, 320.0);
                             widgets::pill_search_bar(
                                 ui,
                                 &mut self.search_query,
@@ -1012,36 +899,52 @@ impl TelekinesisApp {
                             );
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let active_filters = usize::from(self.filter.fsr4_only)
+                                    + usize::from(self.filter.has_prefix_overrides)
+                                    + usize::from(self.filter.installing_only);
                                 let (r, resp) =
-                                    ui.allocate_exact_size(vec2(124.0, 28.0), Sense::click());
+                                    ui.allocate_exact_size(vec2(130.0, 30.0), Sense::click());
                                 filter_btn_rect = r;
                                 let p = ui.painter();
-                                p.rect_filled(r, theme::RADIUS_CONTROL, theme::CONTROL_BG);
+                                p.rect_filled(r, theme::RADIUS_PILL, theme::CONTROL_BG);
                                 p.rect_stroke(
                                     r,
-                                    theme::RADIUS_CONTROL,
-                                    Stroke::new(1.0_f32, theme::BORDER),
+                                    theme::RADIUS_PILL,
+                                    Stroke::new(
+                                        1.0_f32,
+                                        if resp.hovered() {
+                                            theme::ACCENT_TELEMETRY
+                                        } else {
+                                            theme::BORDER
+                                        },
+                                    ),
                                     StrokeKind::Inside,
                                 );
-                                icons::sliders(
+                                icons::paint_glyph(
                                     p,
-                                    pos2(r.min.x + 14.0, r.center().y),
-                                    13.0,
+                                    pos2(r.min.x + 16.0, r.center().y),
+                                    icons::SLIDERS_HORIZONTAL,
+                                    13.5,
                                     theme::TEXT_SECONDARY,
                                 );
                                 p.text(
-                                    r.center(),
+                                    pos2(r.center().x + 6.0, r.center().y),
                                     Align2::CENTER_CENTER,
-                                    "Filter & sort",
+                                    "Filter and sort",
                                     FontId::proportional(12.0),
                                     theme::TEXT_PRIMARY,
                                 );
-                                icons::chevron_down(
-                                    p,
-                                    pos2(r.max.x - 12.0, r.center().y),
-                                    10.0,
-                                    theme::TEXT_MUTED,
-                                );
+                                if active_filters > 0 {
+                                    let badge_c = pos2(r.max.x - 4.0, r.min.y + 4.0);
+                                    p.circle_filled(badge_c, 7.5, theme::ACCENT_PRIMARY);
+                                    p.text(
+                                        badge_c,
+                                        Align2::CENTER_CENTER,
+                                        active_filters.to_string(),
+                                        FontId::proportional(9.5),
+                                        theme::TEXT_PRIMARY,
+                                    );
+                                }
                                 if resp.clicked() {
                                     self.filter_popover_open = !self.filter_popover_open;
                                 }
@@ -1049,10 +952,10 @@ impl TelekinesisApp {
                                 ui.add_space(6.0);
                                 if widgets::icon_button(
                                     ui,
-                                    vec2(28.0, 28.0),
+                                    vec2(30.0, 30.0),
                                     self.view_mode == ViewMode::List,
                                     "List View",
-                                    icons::list,
+                                    icons::LIST_BULLETS,
                                 )
                                 .clicked()
                                 {
@@ -1060,23 +963,37 @@ impl TelekinesisApp {
                                 }
                                 if widgets::icon_button(
                                     ui,
-                                    vec2(28.0, 28.0),
+                                    vec2(30.0, 30.0),
                                     self.view_mode == ViewMode::Grid,
                                     "Grid View",
-                                    icons::grid,
+                                    icons::SQUARES_FOUR,
                                 )
                                 .clicked()
                                 {
                                     self.view_mode = ViewMode::Grid;
                                 }
+                                if widgets::icon_button(
+                                    ui,
+                                    vec2(30.0, 30.0),
+                                    false,
+                                    "Scan Existing Game Folder",
+                                    icons::FOLDER_OPEN,
+                                )
+                                .clicked()
+                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    self.send_cmd(BackendCommand::ScanExistingGameFolder {
+                                        folder,
+                                    });
+                                }
                             });
                         });
                     });
 
-                // Main Library Area
+                // Main 7-Column Grid / List Area
                 Frame::new()
                     .fill(theme::CANVAS_BG)
-                    .inner_margin(Margin::same(16))
+                    .inner_margin(Margin::symmetric(18, 8))
                     .show(ui, |ui| {
                         let override_ids: HashSet<String> = self
                             .deps_cache
@@ -1106,18 +1023,18 @@ impl TelekinesisApp {
                             };
 
                         if filtered_games.is_empty() && installing.is_empty() {
-                            self.render_empty_onboarding(ctx, ui);
+                            self.render_dori_onboarding(ctx, ui);
                             return;
                         }
 
                         ScrollArea::vertical().show(ui, |ui| match self.view_mode {
                             ViewMode::Grid => {
-                                let cols = 6usize;
+                                let cols = 7usize;
                                 let gutter = 12.0;
                                 let avail = ui.available_width();
                                 let card_w = ((avail - gutter * (cols as f32 - 1.0)) / cols as f32)
-                                    .max(110.0);
-                                let cover_h = card_w * 1.5;
+                                    .max(100.0);
+                                let cover_h = card_w * 1.38;
 
                                 let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
                                     installing.into_iter().map(|j| (None, Some(j))).collect();
@@ -1134,7 +1051,7 @@ impl TelekinesisApp {
                                             }
                                         }
                                     });
-                                    ui.add_space(14.0);
+                                    ui.add_space(gutter);
                                 }
                             }
                             ViewMode::List => {
@@ -1189,7 +1106,7 @@ impl TelekinesisApp {
         }
     }
 
-    fn render_empty_onboarding(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+    fn render_dori_onboarding(&mut self, ctx: &egui::Context, ui: &mut Ui) {
         let dropped_torrent = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1206,62 +1123,70 @@ impl TelekinesisApp {
         }
 
         ui.vertical_centered(|ui| {
-            ui.add_space(48.0);
-            Frame::new()
-                .fill(theme::ELEVATED_BG)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(theme::RADIUS_CONTROL)
-                .inner_margin(Margin::same(24))
-                .show(ui, |ui| {
-                    ui.set_max_width(560.0);
-                    ui.label(
-                        RichText::new("Welcome to Telekinesis")
-                            .size(20.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Drop a FitGirl .torrent file here, paste a magnet URI, or scan an existing Windows game folder.",
-                        )
-                        .size(12.5)
-                        .color(theme::TEXT_SECONDARY),
-                    );
-                    ui.add_space(16.0);
+            ui.add_space(80.0);
+            ui.label(
+                RichText::new("Install a FitGirl Repack")
+                    .size(21.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Drop a .torrent file anywhere here, paste a magnet URI, or scan an existing Windows game folder.",
+                )
+                .size(13.0)
+                .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(20.0);
 
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.quick_magnet_input)
-                                .hint_text("magnet:?xt=urn:btih:... or /path/to/repack.torrent")
-                                .desired_width(360.0),
-                        );
-                        if widgets::primary_button(ui, "Resolve", 84.0).clicked()
-                            && !self.quick_magnet_input.trim().is_empty()
-                        {
-                            let uri = self.quick_magnet_input.trim().to_string();
-                            self.quick_magnet_input.clear();
-                            self.open_preflight_with(Some(uri));
-                        }
-                    });
+            if widgets::dori_white_button(
+                ui,
+                Some(icons::DOWNLOAD_SIMPLE),
+                "Add Repack",
+                164.0,
+            )
+            .clicked()
+            {
+                self.open_preflight_with(None);
+            }
 
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if widgets::secondary_button(ui, "Browse .torrent File", 150.0).clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Torrent", &["torrent"])
-                                .pick_file()
-                        {
-                            self.open_preflight_with(Some(path.to_string_lossy().to_string()));
-                        }
-                        if widgets::secondary_button(ui, "Scan Existing Game Folder", 190.0)
-                            .clicked()
-                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                        {
-                            self.send_cmd(BackendCommand::ScanExistingGameFolder { folder });
-                        }
-                    });
-                });
+            ui.add_space(18.0);
+            ui.allocate_ui_with_layout(
+                vec2(520.0, 34.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.quick_magnet_input)
+                            .hint_text("magnet:?xt=urn:btih:... or /path/to/repack.torrent")
+                            .desired_width(420.0),
+                    );
+                    if widgets::secondary_button(ui, "Resolve", 88.0).clicked()
+                        && !self.quick_magnet_input.trim().is_empty()
+                    {
+                        let uri = self.quick_magnet_input.trim().to_string();
+                        self.quick_magnet_input.clear();
+                        self.open_preflight_with(Some(uri));
+                    }
+                },
+            );
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 340.0).max(0.0) * 0.5);
+                if widgets::secondary_button(ui, "Browse .torrent", 150.0).clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Torrent", &["torrent"])
+                        .pick_file()
+                {
+                    self.open_preflight_with(Some(path.to_string_lossy().to_string()));
+                }
+                if widgets::secondary_button(ui, "Scan Game Folder", 170.0).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.send_cmd(BackendCommand::ScanExistingGameFolder { folder });
+                }
+            });
         });
     }
 
@@ -1274,126 +1199,108 @@ impl TelekinesisApp {
         cover_h: f32,
     ) {
         let cover_tex = self.load_cover_texture(ctx, game);
-        let is_selected = self.selected_game_id.as_deref() == Some(&game.game_id);
+        let is_selected = self.inspector_game_id.as_deref() == Some(&game.game_id);
         let is_running = self.running_ids.contains(&game.game_id);
 
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, cover_h), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(rect, theme::RADIUS_CARD, theme::SURFACE_BG);
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, cover_h), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(rect, theme::RADIUS_CARD, theme::SURFACE_BG);
 
-            if let Some(tex) = cover_tex {
-                p.image(
-                    tex.id(),
-                    rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                p.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    &game.title,
-                    FontId::proportional(13.0),
-                    theme::TEXT_SECONDARY,
-                );
-            }
-
-            let border = if resp.hovered() || is_selected {
-                theme::ACCENT_TELEMETRY
-            } else {
-                theme::BORDER
-            };
-            p.rect_stroke(
+        if let Some(tex) = cover_tex {
+            p.image(
+                tex.id(),
                 rect,
-                theme::RADIUS_CARD,
-                Stroke::new(1.0_f32, border),
-                StrokeKind::Inside,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
             );
+        } else {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                &game.title,
+                FontId::proportional(13.0),
+                theme::TEXT_SECONDARY,
+            );
+        }
 
-            if resp.hovered() || is_running {
-                let bar = Rect::from_min_max(
-                    pos2(rect.min.x + 1.0, rect.max.y - 38.0),
-                    pos2(rect.max.x - 1.0, rect.max.y - 1.0),
-                );
-                p.rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(190));
+        let border = if resp.hovered() || is_selected {
+            theme::ACCENT_TELEMETRY
+        } else {
+            theme::BORDER
+        };
+        p.rect_stroke(
+            rect,
+            theme::RADIUS_CARD,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
 
-                let play_rect = Rect::from_min_size(
-                    pos2(bar.min.x + 8.0, bar.center().y - 11.0),
-                    vec2(58.0, 22.0),
-                );
-                let play_resp = ui.interact(
-                    play_rect,
-                    ui.id().with(("card_play", &game.game_id)),
-                    Sense::click(),
-                );
-                ui.painter().rect_filled(
-                    play_rect,
-                    theme::RADIUS_CARD,
-                    if play_resp.hovered() {
-                        theme::ACCENT_PRIMARY_HOVER
-                    } else {
-                        theme::ACCENT_PRIMARY
-                    },
-                );
-                ui.painter().text(
-                    play_rect.center(),
-                    Align2::CENTER_CENTER,
-                    if is_running { "Running" } else { "Play" },
-                    FontId::proportional(11.0),
-                    theme::TEXT_PRIMARY,
-                );
-                if play_resp.clicked() && !is_running {
-                    self.send_cmd(BackendCommand::LaunchGame {
-                        game_id: game.game_id.clone(),
-                    });
-                }
+        if resp.hovered() || is_running {
+            let bar = Rect::from_min_max(
+                pos2(rect.min.x + 1.0, rect.max.y - 40.0),
+                pos2(rect.max.x - 1.0, rect.max.y - 1.0),
+            );
+            p.rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(195));
 
-                if game.fsr4_mode != Fsr4Mode::Off {
-                    let pill = Rect::from_min_size(
-                        pos2(bar.max.x - 48.0, bar.center().y - 9.0),
-                        vec2(42.0, 18.0),
-                    );
-                    ui.painter()
-                        .rect_filled(pill, theme::RADIUS_PILL, theme::CONTROL_BG);
-                    ui.painter().text(
-                        pill.center(),
-                        Align2::CENTER_CENTER,
-                        "FSR 4",
-                        FontId::proportional(10.0),
-                        theme::ACCENT_TELEMETRY,
-                    );
-                }
-            }
-
-            if resp.clicked() {
-                self.selected_game_id = Some(game.game_id.clone());
-                self.right_dock_open = true;
-                self.inspector_tab = InspectorTab::Inspector;
-                self.send_cmd(BackendCommand::LoadGameDetails {
+            let play_rect = Rect::from_min_size(
+                pos2(bar.min.x + 8.0, bar.center().y - 11.0),
+                vec2(58.0, 22.0),
+            );
+            let play_resp = ui.interact(
+                play_rect,
+                ui.id().with(("card_play", &game.game_id)),
+                Sense::click(),
+            );
+            ui.painter().rect_filled(
+                play_rect,
+                theme::RADIUS_CARD,
+                if play_resp.hovered() {
+                    theme::ACCENT_PRIMARY_HOVER
+                } else {
+                    theme::ACCENT_PRIMARY
+                },
+            );
+            ui.painter().text(
+                play_rect.center(),
+                Align2::CENTER_CENTER,
+                if is_running { "Running" } else { "Play" },
+                FontId::proportional(11.0),
+                theme::TEXT_PRIMARY,
+            );
+            if play_resp.clicked() && !is_running {
+                self.send_cmd(BackendCommand::LaunchGame {
                     game_id: game.game_id.clone(),
                 });
             }
 
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(&game.title)
-                    .size(12.5)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(&game.runner_id)
-                    .size(11.0)
-                    .color(theme::TEXT_MUTED),
-            );
-        });
+            if game.fsr4_mode != Fsr4Mode::Off {
+                let pill = Rect::from_min_size(
+                    pos2(bar.max.x - 48.0, bar.center().y - 9.0),
+                    vec2(42.0, 18.0),
+                );
+                ui.painter()
+                    .rect_filled(pill, theme::RADIUS_PILL, theme::CONTROL_BG);
+                ui.painter().text(
+                    pill.center(),
+                    Align2::CENTER_CENTER,
+                    "FSR 4",
+                    FontId::proportional(10.0),
+                    theme::ACCENT_TELEMETRY,
+                );
+            }
+        }
+
+        if resp.clicked() {
+            self.inspector_game_id = Some(game.game_id.clone());
+            self.send_cmd(BackendCommand::LoadGameDetails {
+                game_id: game.game_id.clone(),
+            });
+        }
     }
 
     fn render_list_row(&mut self, ctx: &egui::Context, ui: &mut Ui, game: &GameEntry) {
         let tex = self.load_cover_texture(ctx, game);
-        let is_selected = self.selected_game_id.as_deref() == Some(&game.game_id);
+        let is_selected = self.inspector_game_id.as_deref() == Some(&game.game_id);
         let is_running = self.running_ids.contains(&game.game_id);
 
         Frame::new()
@@ -1454,8 +1361,7 @@ impl TelekinesisApp {
                             });
                         }
                         if ui.button("Inspect").clicked() {
-                            self.selected_game_id = Some(game.game_id.clone());
-                            self.right_dock_open = true;
+                            self.inspector_game_id = Some(game.game_id.clone());
                             self.send_cmd(BackendCommand::LoadGameDetails {
                                 game_id: game.game_id.clone(),
                             });
@@ -1467,7 +1373,7 @@ impl TelekinesisApp {
 
     fn render_downloads_view(&mut self, root_ui: &mut Ui) {
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::CANVAS_BG).inner_margin(Margin::same(16)))
+            .frame(Frame::new().fill(theme::CANVAS_BG).inner_margin(Margin::same(18)))
             .show_inside(root_ui, |ui| {
                 let total_w = ui.available_width();
                 let left_w = (total_w * 0.65 - 8.0).max(360.0);
@@ -2024,7 +1930,9 @@ impl TelekinesisApp {
                         );
 
                         ui.add_space(14.0);
-                        if widgets::primary_button(ui, "Save Settings", 130.0).clicked() {
+                        if widgets::dori_white_button(ui, Some(icons::CHECK), "Save", 130.0)
+                            .clicked()
+                        {
                             self.settings.preferred_languages = self
                                 .preferred_lang_buf
                                 .split(',')
@@ -2054,19 +1962,19 @@ impl TelekinesisApp {
                 Frame::new()
                     .fill(theme::ELEVATED_BG)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::RADIUS_CONTROL)
+                    .corner_radius(theme::RADIUS_MODAL)
                     .inner_margin(Margin::same(18)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Install FitGirl Repack")
-                            .size(16.5)
+                            .size(17.0)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if widgets::caption_circle_button(ui, icons::X, true, "Close").clicked() {
                             keep_open = false;
                         }
                     });
@@ -2256,7 +2164,14 @@ impl TelekinesisApp {
 
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                        if widgets::primary_button(ui, "Install", 104.0).clicked() {
+                        if widgets::dori_white_button(
+                            ui,
+                            Some(icons::DOWNLOAD_SIMPLE),
+                            "Install",
+                            132.0,
+                        )
+                        .clicked()
+                        {
                             trigger_install = true;
                         }
                         if widgets::secondary_button(ui, "Cancel", 84.0).clicked() {
@@ -2311,7 +2226,7 @@ impl TelekinesisApp {
                 Frame::new()
                     .fill(theme::ELEVATED_BG)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::RADIUS_CONTROL)
+                    .corner_radius(theme::RADIUS_MODAL)
                     .inner_margin(Margin::same(16)),
             )
             .show(ctx, |ui| {
@@ -2323,7 +2238,7 @@ impl TelekinesisApp {
                             .color(theme::TEXT_PRIMARY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if widgets::caption_circle_button(ui, icons::X, true, "Close").clicked() {
                             keep_open = false;
                         }
                     });
@@ -2391,9 +2306,21 @@ impl eframe::App for TelekinesisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_events();
-        self.render_top_chrome(ui);
+
+        // Outer Dori-style rounded frame for frameless window
+        let win_rect = ui.max_rect();
+        ui.painter()
+            .rect_filled(win_rect, CornerRadius::same(10), theme::CANVAS_BG);
+        ui.painter().rect_stroke(
+            win_rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0_f32, theme::BORDER),
+            StrokeKind::Inside,
+        );
+
+        self.render_top_chrome(&ctx, ui);
         self.render_bottom_bar(&ctx, ui);
-        self.render_right_dock(&ctx, ui);
+        self.render_inspector_drawer(&ctx, ui);
 
         match self.nav.current() {
             NavRoute::Library => self.render_library_view(&ctx, ui),
@@ -2408,59 +2335,43 @@ impl eframe::App for TelekinesisApp {
 }
 
 fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f32) {
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(rect, theme::RADIUS_CARD, theme::SURFACE_BG);
-        p.rect_stroke(
-            rect,
-            theme::RADIUS_CARD,
-            Stroke::new(1.0_f32, theme::BORDER),
-            StrokeKind::Inside,
-        );
-        p.text(
-            pos2(rect.center().x, rect.center().y - 8.0),
-            Align2::CENTER_CENTER,
-            &job.title,
-            FontId::proportional(13.0),
-            theme::TEXT_PRIMARY,
-        );
-        p.text(
-            pos2(rect.center().x, rect.center().y + 10.0),
-            Align2::CENTER_CENTER,
-            job.stage.as_str(),
-            FontId::proportional(11.0),
-            theme::ACCENT_TELEMETRY,
-        );
+    let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS_CARD, theme::SURFACE_BG);
+    p.rect_stroke(
+        rect,
+        theme::RADIUS_CARD,
+        Stroke::new(1.0_f32, theme::BORDER),
+        StrokeKind::Inside,
+    );
+    p.text(
+        pos2(rect.center().x, rect.center().y - 8.0),
+        Align2::CENTER_CENTER,
+        &job.title,
+        FontId::proportional(13.0),
+        theme::TEXT_PRIMARY,
+    );
+    p.text(
+        pos2(rect.center().x, rect.center().y + 10.0),
+        Align2::CENTER_CENTER,
+        job.stage.as_str(),
+        FontId::proportional(11.0),
+        theme::ACCENT_TELEMETRY,
+    );
 
-        let bar = Rect::from_min_max(
-            pos2(rect.min.x + 1.0, rect.max.y - 5.0),
-            pos2(rect.max.x - 1.0, rect.max.y - 1.0),
+    let bar = Rect::from_min_max(
+        pos2(rect.min.x + 1.0, rect.max.y - 5.0),
+        pos2(rect.max.x - 1.0, rect.max.y - 1.0),
+    );
+    p.rect_filled(bar, CornerRadius::ZERO, theme::TRACK_BG);
+    let fill_w = bar.width() * job.progress.clamp(0.0, 1.0);
+    if fill_w > 0.5 {
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
+            CornerRadius::ZERO,
+            theme::ACCENT_PRIMARY,
         );
-        p.rect_filled(bar, CornerRadius::ZERO, theme::TRACK_BG);
-        let fill_w = bar.width() * job.progress.clamp(0.0, 1.0);
-        if fill_w > 0.5 {
-            p.rect_filled(
-                Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
-                CornerRadius::ZERO,
-                theme::ACCENT_PRIMARY,
-            );
-        }
-
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(&job.title)
-                .size(12.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        ui.label(
-            RichText::new(format!("Installing {:.0}%", job.progress * 100.0))
-                .size(11.0)
-                .color(theme::ACCENT_TELEMETRY),
-        );
-    });
+    }
 }
 
 fn load_image_texture(

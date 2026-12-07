@@ -16,6 +16,7 @@ license = "GPL-3.0-or-later"
 eframe = "0.34"
 egui = "0.34"
 egui_extras = { version = "0.34", features = ["all_loaders"] }
+phosphor-egui = { package = "egui-phosphor", version = "0.14", default-features = false, features = ["regular", "fill", "bold"] }
 image = "0.25"
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 tokio = { version = "1", features = ["full"] }
