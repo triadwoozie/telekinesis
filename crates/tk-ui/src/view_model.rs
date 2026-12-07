@@ -28,6 +28,7 @@ impl Default for NavHistory {
     }
 }
 
+#[allow(dead_code)]
 impl NavHistory {
     pub fn current(&self) -> NavRoute {
         self.stack[self.cursor]
@@ -71,7 +72,6 @@ pub enum LibraryCategory {
     Installed,
     Installing,
     Favorites,
-    Collections,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +104,68 @@ pub struct LibraryFilter {
     pub fsr4_only: bool,
     pub has_prefix_overrides: bool,
     pub installing_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Inspector,
+    Activity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageCategory {
+    InstalledGames,
+    RepackStaging,
+    ProtonRunners,
+    WinePrefixes,
+    BuildSnapshots,
+    ArtMetadata,
+}
+
+#[allow(dead_code)]
+impl StorageCategory {
+    pub const ALL: [Self; 6] = [
+        Self::InstalledGames,
+        Self::RepackStaging,
+        Self::ProtonRunners,
+        Self::WinePrefixes,
+        Self::BuildSnapshots,
+        Self::ArtMetadata,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InstalledGames => "Installed Games",
+            Self::RepackStaging => "Repack Staging",
+            Self::ProtonRunners => "Proton Runners",
+            Self::WinePrefixes => "Wine Prefixes",
+            Self::BuildSnapshots => "Build Snapshots",
+            Self::ArtMetadata => "Art & Metadata",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::InstalledGames => {
+                "Unpacked Windows game directories registered in your Telekinesis library. Removing a game deletes its files from disk."
+            }
+            Self::RepackStaging => {
+                "Temporary .bin archives and setup.exe files from FitGirl repacks. Safe to remove once installation has completed."
+            }
+            Self::ProtonRunners => {
+                "Pinned GE-Proton10-26 installer runtime and Proton-CachyOS gameplay builds. Keep at least one active runner."
+            }
+            Self::WinePrefixes => {
+                "Per-game Wine/Proton prefixes cloned from _base_template using zero-overhead CoW reflinks or fuse-overlayfs."
+            }
+            Self::BuildSnapshots => {
+                "Copy-on-Write build snapshots captured before updates or mods so you can roll back instantaneously."
+            }
+            Self::ArtMetadata => {
+                "Cached 600x900 Steam vertical covers and hero banners. Safe to remove; artwork re-fetches automatically."
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

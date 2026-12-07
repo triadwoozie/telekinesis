@@ -31,6 +31,7 @@ pub const PACKAGE: &str = regular::PACKAGE;
 pub const ARROWS_CLOCKWISE: &str = regular::ARROWS_CLOCKWISE;
 pub const TRASH: &str = regular::TRASH;
 pub const BOOKS: &str = regular::BOOKS;
+pub const SIDEBAR: &str = regular::SIDEBAR_SIMPLE;
 
 fn add_font_bytes_as_family(fonts: &mut egui::FontDefinitions, name: &str, bytes: &'static [u8]) {
     fonts

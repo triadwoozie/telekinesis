@@ -8,9 +8,19 @@ mod view_model;
 mod widgets;
 
 use app::TelekinesisApp;
+use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+
+    let screenshot_path = std::env::args()
+        .position(|a| a == "--screenshot")
+        .and_then(|idx| std::env::args().nth(idx + 1))
+        .map(PathBuf::from);
+
+    let initial_tab = std::env::args()
+        .position(|a| a == "--tab")
+        .and_then(|idx| std::env::args().nth(idx + 1));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -26,6 +36,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Telekinesis",
         options,
-        Box::new(|cc| Ok(Box::new(TelekinesisApp::new(cc)))),
+        Box::new(move |cc| {
+            Ok(Box::new(TelekinesisApp::new(
+                cc,
+                screenshot_path,
+                initial_tab.as_deref(),
+            )))
+        }),
     )
 }

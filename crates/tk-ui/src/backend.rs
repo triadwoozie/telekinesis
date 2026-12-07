@@ -22,10 +22,34 @@ use tk_platform::telemetry::{detect_running_game_ids, query_drive_spaces};
 use tk_torrent::{ResolvedTorrent, TorrentEngine};
 use tokio::sync::{Mutex, mpsc};
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
+pub struct StorageItemRow {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub size_bytes: u64,
+    pub badge: String,
+    pub path: PathBuf,
+    pub is_pinned: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
 pub struct PrefixStats {
     pub base_template_bytes: u64,
     pub per_game_bytes: HashMap<String, u64>,
+    pub installed_games_bytes: u64,
+    pub staging_bytes: u64,
+    pub runners_bytes: u64,
+    pub prefixes_bytes: u64,
+    pub snapshots_bytes: u64,
+    pub art_bytes: u64,
+    pub staging_items: Vec<StorageItemRow>,
+    pub snapshot_items: Vec<StorageItemRow>,
+    pub games_dir: PathBuf,
+    pub staging_dir: PathBuf,
+    pub prefixes_and_runners_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +128,10 @@ pub enum BackendCommand {
         exclude: bool,
     },
     RefreshPrefixStats,
+    PurgeUnusedCaches,
+    RemoveStoragePath {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -932,6 +960,46 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
                             ctx.request_repaint();
                         }
+                        BackendCommand::PurgeUnusedCaches => {
+                            let (games, active_staging) = {
+                                let g = db.lock().await;
+                                let games = g.list_games().unwrap_or_default();
+                                let active: HashSet<PathBuf> = g
+                                    .list_jobs()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|j| !j.stage.is_terminal())
+                                    .map(|j| j.staging_dir)
+                                    .collect();
+                                (games, active)
+                            };
+                            let roots = paths.managed_cleanup_roots();
+                            if let Ok(entries) = std::fs::read_dir(&paths.staging_dir) {
+                                for entry in entries.flatten() {
+                                    let p = entry.path();
+                                    if p.is_dir() && !active_staging.contains(&p) {
+                                        let _ = scoped_remove_dir_all(&p, &roots);
+                                    }
+                                }
+                            }
+                            let stats = compute_prefix_stats(&paths, &games);
+                            let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
+                            let _ = event_tx
+                                .send(UiEvent::Toast("Purged unused staging caches".to_string()))
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RemoveStoragePath { path } => {
+                            let roots = paths.managed_cleanup_roots();
+                            let _ = scoped_remove_dir_all(&path, &roots);
+                            let games = {
+                                let g = db.lock().await;
+                                g.list_games().unwrap_or_default()
+                            };
+                            let stats = compute_prefix_stats(&paths, &games);
+                            let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
+                            ctx.request_repaint();
+                        }
                     }
                 }
             });
@@ -947,12 +1015,79 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
 fn compute_prefix_stats(paths: &AppPaths, games: &[GameEntry]) -> PrefixStats {
     let base_template_bytes = dir_size_bytes(&paths.base_template_dir);
     let mut per_game_bytes = HashMap::new();
+    let mut installed_games_bytes = 0u64;
+    let mut prefixes_bytes = 0u64;
+
     for g in games {
-        per_game_bytes.insert(g.game_id.clone(), dir_size_bytes(&g.prefix_path));
+        let p_sz = dir_size_bytes(&g.prefix_path);
+        per_game_bytes.insert(g.game_id.clone(), p_sz);
+        prefixes_bytes = prefixes_bytes.saturating_add(p_sz);
+        installed_games_bytes =
+            installed_games_bytes.saturating_add(dir_size_bytes(&g.install_dir));
     }
+
+    let mut staging_items = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&paths.staging_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let sz = dir_size_bytes(&p);
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("staging")
+                    .to_string();
+                staging_items.push(StorageItemRow {
+                    id: name.clone(),
+                    title: name,
+                    subtitle: p.display().to_string(),
+                    size_bytes: sz,
+                    badge: "Cache".to_string(),
+                    path: p,
+                    is_pinned: false,
+                });
+            }
+        }
+    }
+
+    let mut snapshot_items = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&paths.builds_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let sz = dir_size_bytes(&p);
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("snapshot")
+                    .to_string();
+                snapshot_items.push(StorageItemRow {
+                    id: name.clone(),
+                    title: name,
+                    subtitle: p.display().to_string(),
+                    size_bytes: sz,
+                    badge: "CoW".to_string(),
+                    path: p,
+                    is_pinned: false,
+                });
+            }
+        }
+    }
+
     PrefixStats {
         base_template_bytes,
         per_game_bytes,
+        installed_games_bytes,
+        staging_bytes: dir_size_bytes(&paths.staging_dir),
+        runners_bytes: dir_size_bytes(&paths.runners_dir),
+        prefixes_bytes,
+        snapshots_bytes: dir_size_bytes(&paths.builds_dir),
+        art_bytes: dir_size_bytes(&paths.art_dir),
+        staging_items,
+        snapshot_items,
+        games_dir: paths.default_games_dir.clone(),
+        staging_dir: paths.staging_dir.clone(),
+        prefixes_and_runners_dir: paths.data_dir.clone(),
     }
 }
 
