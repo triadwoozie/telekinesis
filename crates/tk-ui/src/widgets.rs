@@ -149,7 +149,7 @@ pub fn coral_destructive_button(ui: &mut Ui, label: &str, width: f32, height: f3
         Align2::CENTER_CENTER,
         label,
         theme::body_font(),
-        theme::CANVAS_BG,
+        theme::TEXT_PRIMARY,
     );
     resp
 }
@@ -191,7 +191,7 @@ pub fn sub_tab(ui: &mut Ui, label: &str, active: bool) -> Response {
         ui.painter()
             .layout_no_wrap(label.to_string(), theme::body_font(), theme::TEXT_PRIMARY);
     let width = galley.size().x + 8.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     let color = if active {
         theme::TEXT_PRIMARY
     } else if resp.hovered() {

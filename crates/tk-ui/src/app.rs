@@ -336,23 +336,23 @@ impl TelekinesisApp {
         let active_count = active_jobs(&self.jobs).len();
 
         egui::Panel::top("tk_top_chrome")
-            .exact_size(64.0)
+            .exact_size(60.0)
             .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 0)))
             .show_inside(root_ui, |ui| {
                 let header_rect = ui.max_rect();
+                let mid_y = header_rect.center().y;
                 let tabs_total_w = 84.0 * 4.0 + 8.0 * 3.0; // 360px
-                let center_x = header_rect.center().x;
                 let center_rect = Rect::from_center_size(
-                    pos2(center_x, header_rect.center().y),
+                    pos2(header_rect.center().x, mid_y),
                     vec2(tabs_total_w, 48.0),
                 );
 
-                // Left Header (24px left margin): Telekinesis (16px SemiBold) + 8px gap + v0.1.0 (11.5px #7d7465)
+                // Left Header (header_rect.min.x): Telekinesis (16px SemiBold) + 8px gap + v0.1.0 (11.5px #7e808a)
                 let left_rect = Rect::from_min_max(
-                    pos2(header_rect.min.x, header_rect.min.y),
+                    pos2(header_rect.min.x, mid_y - 24.0),
                     pos2(
                         (center_rect.min.x - 12.0).max(header_rect.min.x),
-                        header_rect.max.y,
+                        mid_y + 24.0,
                     ),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
@@ -370,7 +370,7 @@ impl TelekinesisApp {
                         let drag_w = ui.available_width().max(0.0);
                         if drag_w > 4.0 {
                             let (_, drag_resp) =
-                                ui.allocate_exact_size(vec2(drag_w, 56.0), Sense::drag());
+                                ui.allocate_exact_size(vec2(drag_w, 48.0), Sense::drag());
                             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
@@ -378,7 +378,7 @@ impl TelekinesisApp {
                     });
                 });
 
-                // Center: 4 equal 84x48px stacked nav tabs centered on header_rect.center().x
+                // Center: 4 equal 84x48px stacked nav tabs centered on (header_rect.center().x, mid_y)
                 ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect), |ui| {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -407,13 +407,13 @@ impl TelekinesisApp {
                     });
                 });
 
-                // Right Header (24px right margin): + Add Repack + 12px + 22px divider + 12px + 28x28 window controls
+                // Right Header (header_rect.max.x, right-to-left on mid_y)
                 let right_rect = Rect::from_min_max(
                     pos2(
                         (center_rect.max.x + 12.0).min(header_rect.max.x),
-                        header_rect.min.y,
+                        mid_y - 24.0,
                     ),
-                    pos2(header_rect.max.x, header_rect.max.y),
+                    pos2(header_rect.max.x, mid_y + 24.0),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -451,7 +451,7 @@ impl TelekinesisApp {
                         let drag_w = ui.available_width().max(0.0);
                         if drag_w > 4.0 {
                             let (_, drag_resp) =
-                                ui.allocate_exact_size(vec2(drag_w, 56.0), Sense::drag());
+                                ui.allocate_exact_size(vec2(drag_w, 48.0), Sense::drag());
                             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
@@ -893,9 +893,9 @@ impl TelekinesisApp {
             .frame(Frame::NONE)
             .show_inside(root_ui, |ui| {
                 centered_container(ui, 1040.0, |ui| {
-                    // Sub-Header (46px height, aligned with 24px header rails, 1px bottom border)
+                    // Sub-Header (48px height, aligned with 24px header rails, 1px bottom border)
                     let (sub_rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
                     ui.scope_builder(egui::UiBuilder::new().max_rect(sub_rect), |ui| {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -937,9 +937,10 @@ impl TelekinesisApp {
                                     self.filter_popover_open = !self.filter_popover_open;
                                 }
 
-                                // Grid / List segmented toggle (32x32px each = 64px total)
+                                // Grid / List segmented toggle (64x32px container with 1px #2e3036 border)
                                 Frame::new()
-                                    .fill(theme::CONTROL_BG)
+                                    .fill(theme::CARD_BG)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                     .corner_radius(theme::RADIUS_CONTROL)
                                     .inner_margin(Margin::ZERO)
                                     .show(ui, |ui| {
@@ -1144,10 +1145,10 @@ impl TelekinesisApp {
             return;
         }
 
-        let card_w = 540.0;
-        let avail_h = ui.available_height();
-        let top_pad = ((avail_h - 260.0) * 0.42).max(24.0);
-        let left_pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
+        let card_w = 520.0;
+        let avail_rect = ui.available_rect_before_wrap();
+        let top_pad = ((avail_rect.height() - 236.0) * 0.5).max(16.0);
+        let left_pad = ((avail_rect.width() - card_w) * 0.5).max(0.0);
 
         ui.add_space(top_pad);
         ui.horizontal(|ui| {
@@ -1178,43 +1179,61 @@ impl TelekinesisApp {
                         );
                         ui.add_space(16.0);
 
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let resolve_w = 92.0;
-                            let input_w = inner_w - resolve_w - 8.0;
-                            let (in_rect, _) =
-                                ui.allocate_exact_size(vec2(input_w, 36.0), Sense::hover());
-                            ui.painter().rect_filled(
-                                in_rect,
-                                theme::RADIUS_CONTROL,
-                                theme::INSET_BG,
-                            );
-                            ui.painter().rect_stroke(
-                                in_rect,
-                                theme::RADIUS_CONTROL,
-                                Stroke::new(1.0_f32, theme::BORDER),
-                                StrokeKind::Inside,
-                            );
-                            let edit_rect = Rect::from_min_max(
-                                pos2(in_rect.min.x + 12.0, in_rect.min.y + 7.0),
-                                pos2(in_rect.max.x - 10.0, in_rect.max.y - 7.0),
-                            );
-                            ui.put(
-                                edit_rect,
-                                egui::TextEdit::singleline(&mut self.quick_magnet_input)
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text("magnet:?xt=urn:btih:..."),
-                            );
+                        ui.allocate_ui_with_layout(
+                            vec2(inner_w, 36.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let resolve_w = 92.0;
+                                let input_w = inner_w - resolve_w - 8.0;
+                                let (in_rect, _) =
+                                    ui.allocate_exact_size(vec2(input_w, 36.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    in_rect,
+                                    theme::RADIUS_CONTROL,
+                                    theme::INSET_BG,
+                                );
+                                ui.painter().rect_stroke(
+                                    in_rect,
+                                    theme::RADIUS_CONTROL,
+                                    Stroke::new(1.0_f32, theme::BORDER),
+                                    StrokeKind::Inside,
+                                );
+                                let edit_rect = Rect::from_min_max(
+                                    pos2(in_rect.min.x + 12.0, in_rect.center().y - 9.0),
+                                    pos2(in_rect.max.x - 10.0, in_rect.center().y + 9.0),
+                                );
 
-                            if widgets::primary_button(ui, None, "Resolve", Some(resolve_w), 36.0)
+                                if widgets::primary_button(
+                                    ui,
+                                    None,
+                                    "Resolve",
+                                    Some(resolve_w),
+                                    36.0,
+                                )
                                 .clicked()
-                                && !self.quick_magnet_input.trim().is_empty()
-                            {
-                                let uri = self.quick_magnet_input.trim().to_string();
-                                self.quick_magnet_input.clear();
-                                self.open_preflight_with(Some(uri));
-                            }
-                        });
+                                    && !self.quick_magnet_input.trim().is_empty()
+                                {
+                                    let uri = self.quick_magnet_input.trim().to_string();
+                                    self.quick_magnet_input.clear();
+                                    self.open_preflight_with(Some(uri));
+                                }
+
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(edit_rect),
+                                    |ui| {
+                                        ui.add_sized(
+                                            edit_rect.size(),
+                                            egui::TextEdit::singleline(
+                                                &mut self.quick_magnet_input,
+                                            )
+                                            .frame(egui::Frame::NONE)
+                                            .hint_text("magnet:?xt=urn:btih:..."),
+                                        );
+                                    },
+                                );
+                            },
+                        );
 
                         ui.add_space(16.0);
 

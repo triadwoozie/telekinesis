@@ -3,53 +3,53 @@
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
-// Darkened Alakazam surfaces
-pub const CANVAS_BG: Color32 = Color32::from_rgb(0x14, 0x12, 0x10); // #141210 base window canvas
-pub const GRADIENT_TOP_LEFT: Color32 = Color32::from_rgb(0x1f, 0x19, 0x12); // #1f1912 warm gradient origin
-pub const GRADIENT_MID: Color32 = Color32::from_rgb(0x18, 0x15, 0x12); // #181512 mid-canvas
-pub const CHROME_BG: Color32 = Color32::from_rgb(0x14, 0x12, 0x10);
-pub const CARD_BG: Color32 = Color32::from_rgb(0x1d, 0x19, 0x15); // #1d1915 primary cards & panels
-pub const INSET_BG: Color32 = Color32::from_rgb(0x17, 0x14, 0x11); // #171411 inset rows & path fields
-pub const CONTROL_BG: Color32 = Color32::from_rgb(0x28, 0x22, 0x1c); // #28221c secondary pills & active nav
-pub const CONTROL_HOVER: Color32 = Color32::from_rgb(0x32, 0x2a, 0x23); // #322a23 hover
+// Neutral dark charcoal surfaces
+pub const CANVAS_BG: Color32 = Color32::from_rgb(0x16, 0x16, 0x18); // #161618 base window canvas
+pub const GRADIENT_TOP_LEFT: Color32 = Color32::from_rgb(0x24, 0x20, 0x13); // #242013 warm dark-yellow charcoal
+pub const GRADIENT_MID: Color32 = Color32::from_rgb(0x18, 0x18, 0x1b); // #18181b mid-canvas
+pub const CHROME_BG: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
+pub const CARD_BG: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x22); // #1e1f22 primary cards & panels
+pub const INSET_BG: Color32 = Color32::from_rgb(0x16, 0x17, 0x1a); // #16171a inset rows & path fields
+pub const CONTROL_BG: Color32 = Color32::from_rgb(0x28, 0x29, 0x2e); // #28292e secondary pills & active nav
+pub const CONTROL_HOVER: Color32 = Color32::from_rgb(0x32, 0x34, 0x3a); // #32343a hover
 
 // Borders
-pub const BORDER: Color32 = Color32::from_rgb(0x33, 0x29, 0x1f); // #33291f
-pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x3e, 0x32, 0x26); // #3e3226
-pub const CARD_BORDER: Color32 = Color32::from_rgb(0x33, 0x29, 0x1f); // #33291f
-pub const TRACK_BG: Color32 = Color32::from_rgb(0x17, 0x14, 0x11);
-pub const TAIL_SEGMENT: Color32 = Color32::from_rgb(0x3e, 0x35, 0x2b);
+pub const BORDER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36); // #2e3036
+pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x3e, 0x40, 0x48); // #3e4048 hover
+pub const CARD_BORDER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36); // #2e3036
+pub const TRACK_BG: Color32 = Color32::from_rgb(0x16, 0x17, 0x1a);
+pub const TAIL_SEGMENT: Color32 = Color32::from_rgb(0x3a, 0x3c, 0x44);
 
-// Darkened Alakazam Yellow / Gold Palette
-pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0x8a, 0x63, 0x19); // #8a6319 primary ochre
-pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(0x9d, 0x72, 0x20);
-pub const ACCENT_PRIMARY_PRESSED: Color32 = Color32::from_rgb(0x73, 0x51, 0x13);
-pub const ACCENT_SECONDARY: Color32 = Color32::from_rgb(0x7b, 0x80, 0x8a); // #7b808a spoon pewter
-pub const ACCENT_TELEMETRY: Color32 = Color32::from_rgb(0xb0, 0x81, 0x27); // #b08127 antique gold highlights
-pub const GOLD_TINT_BG: Color32 = Color32::from_rgb(0x25, 0x1e, 0x14);
-pub const GOLD_TINT_BORDER: Color32 = Color32::from_rgb(0xb0, 0x81, 0x27);
-pub const ON_GOLD_INK: Color32 = Color32::from_rgb(0xf2, 0xea, 0xdc); // #f2eadc cream text on ochre
+// Muted Alakazam Yellow Accents (Warm, Rich, Non-Electric)
+pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0xc9, 0x9a, 0x26); // #c99a26 primary button fill
+pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(0xd9, 0xaa, 0x32); // #d9aa32 hover
+pub const ACCENT_PRIMARY_PRESSED: Color32 = Color32::from_rgb(0xb0, 0x84, 0x1d); // #b0841d pressed
+pub const ACCENT_SECONDARY: Color32 = Color32::from_rgb(0x8c, 0x8e, 0x98);
+pub const ACCENT_TELEMETRY: Color32 = Color32::from_rgb(0xde, 0xb0, 0x32); // #deb032 active highlight
+pub const GOLD_TINT_BG: Color32 = Color32::from_rgb(0x25, 0x22, 0x16); // #252216 selected tile tint
+pub const GOLD_TINT_BORDER: Color32 = Color32::from_rgb(0xde, 0xb0, 0x32); // #deb032
+pub const ON_GOLD_INK: Color32 = Color32::from_rgb(0x14, 0x14, 0x16); // #141416 crisp dark ink on yellow
 
 // Storage category accents
-pub const CAT_GAMES: Color32 = Color32::from_rgb(0xb0, 0x81, 0x27); // #b08127
-pub const CAT_STAGING: Color32 = Color32::from_rgb(0x8a, 0x63, 0x19); // #8a6319
-pub const CAT_RUNNERS: Color32 = Color32::from_rgb(0xd1, 0x9b, 0x35);
-pub const CAT_PREFIXES: Color32 = Color32::from_rgb(0x51, 0xb6, 0x88); // #51b688
+pub const CAT_GAMES: Color32 = Color32::from_rgb(0xc9, 0x9a, 0x26); // #c99a26
+pub const CAT_STAGING: Color32 = Color32::from_rgb(0xa8, 0x82, 0x24);
+pub const CAT_RUNNERS: Color32 = Color32::from_rgb(0xde, 0xb0, 0x32); // #deb032
+pub const CAT_PREFIXES: Color32 = Color32::from_rgb(0x4e, 0xa6, 0x7a); // #4ea67a
 pub const CAT_SNAPSHOTS: Color32 = Color32::from_rgb(0x8b, 0x7c, 0xf6); // #8b7cf6
-pub const CAT_ART: Color32 = Color32::from_rgb(0x7b, 0x80, 0x8a); // #7b808a spoon pewter
+pub const CAT_ART: Color32 = Color32::from_rgb(0x7b, 0x80, 0x8a);
 
 // Destructive & Positive badges
-pub const CORAL_BG: Color32 = Color32::from_rgb(0xe5, 0x73, 0x68); // #e57368
-pub const CORAL_HOVER: Color32 = Color32::from_rgb(0xec, 0x86, 0x7c);
-pub const BADGE_OK_BG: Color32 = Color32::from_rgb(0x22, 0x38, 0x2e); // #22382e
-pub const BADGE_OK_FG: Color32 = Color32::from_rgb(0x51, 0xb6, 0x88); // #51b688
+pub const CORAL_BG: Color32 = Color32::from_rgb(0x96, 0x44, 0x3a); // #96443a
+pub const CORAL_HOVER: Color32 = Color32::from_rgb(0xa8, 0x4f, 0x44);
+pub const BADGE_OK_BG: Color32 = Color32::from_rgb(0x1c, 0x2d, 0x24); // #1c2d24
+pub const BADGE_OK_FG: Color32 = Color32::from_rgb(0x4e, 0xa6, 0x7a); // #4ea67a
 
 // Text hierarchy
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xed, 0xe5, 0xd5); // #ede5d5 cream text
-pub const TEXT_SECTION: Color32 = Color32::from_rgb(0xd9, 0xcf, 0xbe);
-pub const TEXT_BODY: Color32 = Color32::from_rgb(0xcc, 0xc2, 0xb1);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x7d, 0x74, 0x65); // #7d7465 taupe captions
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x7d, 0x74, 0x65); // #7d7465
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xf0, 0xed, 0xe6); // #f0ede6
+pub const TEXT_SECTION: Color32 = Color32::from_rgb(0xb4, 0xb4, 0xbc); // #b4b4bc
+pub const TEXT_BODY: Color32 = Color32::from_rgb(0xb4, 0xb4, 0xbc); // #b4b4bc
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x7e, 0x80, 0x8a); // #7e808a
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x7e, 0x80, 0x8a); // #7e808a
 
 pub const STATUS_OK: Color32 = BADGE_OK_FG;
 pub const STATUS_WARN: Color32 = ACCENT_PRIMARY;
