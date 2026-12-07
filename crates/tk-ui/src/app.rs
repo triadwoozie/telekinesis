@@ -329,7 +329,13 @@ impl TelekinesisApp {
             .exact_size(54.0)
             .frame(
                 Frame::new()
-                    .fill(theme::CHROME_BG)
+                    .fill(Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1d, 215))
+                    .corner_radius(CornerRadius {
+                        nw: theme::WINDOW_RADIUS,
+                        ne: theme::WINDOW_RADIUS,
+                        sw: 0,
+                        se: 0,
+                    })
                     .inner_margin(Margin::symmetric(16, 4))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
@@ -445,7 +451,7 @@ impl TelekinesisApp {
         let hw_summary = if cfg!(target_os = "windows") {
             "Defender: Active".to_string()
         } else {
-            format!("RDNA 3 · FSR 4 · {cachy_ver}")
+            cachy_ver.to_string()
         };
 
         let mut recent_btn_rect = Rect::NOTHING;
@@ -454,7 +460,13 @@ impl TelekinesisApp {
             .exact_size(28.0)
             .frame(
                 Frame::new()
-                    .fill(theme::CHROME_BG)
+                    .fill(Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1d, 225))
+                    .corner_radius(CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: theme::WINDOW_RADIUS,
+                        se: theme::WINDOW_RADIUS,
+                    })
                     .inner_margin(Margin::symmetric(16, 3))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
@@ -1021,28 +1033,23 @@ impl TelekinesisApp {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(theme::CANVAS_BG)
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin::ZERO),
             )
             .show_inside(root_ui, |ui| {
                 Frame::new()
-                    .fill(theme::CANVAS_BG)
+                    .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .inner_margin(Margin::symmetric(20, 8))
                     .show(ui, |ui| {
                         ui.set_height(28.0);
                         ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 16.0;
-                            for (cat, label) in [
-                                (LibraryCategory::AllGames, "All Games"),
-                                (LibraryCategory::Installed, "Installed"),
-                                (LibraryCategory::Installing, "Installing"),
-                                (LibraryCategory::Favorites, "Favorites"),
-                            ] {
-                                if widgets::sub_tab(ui, label, self.category == cat).clicked() {
-                                    self.category = cat;
-                                }
-                            }
+                            widgets::pill_search_bar(
+                                ui,
+                                &mut self.search_query,
+                                260.0,
+                                "Search library",
+                            );
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1088,19 +1095,12 @@ impl TelekinesisApp {
                                 {
                                     self.view_mode = ViewMode::Grid;
                                 }
-
-                                widgets::pill_search_bar(
-                                    ui,
-                                    &mut self.search_query,
-                                    240.0,
-                                    "Search library",
-                                );
                             });
                         });
                     });
 
                 Frame::new()
-                    .fill(theme::CANVAS_BG)
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin::same(20))
                     .show(ui, |ui| {
                         let override_ids: HashSet<String> = self
@@ -3151,11 +3151,12 @@ impl eframe::App for TelekinesisApp {
         self.drain_events();
 
         let win_rect = ui.max_rect();
-        ui.painter()
-            .rect_filled(win_rect, CornerRadius::same(10), theme::CANVAS_BG);
+        let rad = CornerRadius::same(theme::WINDOW_RADIUS);
+        ui.painter().rect_filled(win_rect, rad, theme::CANVAS_BG);
+        paint_canvas_gradient(ui.painter(), win_rect.shrink(6.0));
         ui.painter().rect_stroke(
             win_rect,
-            CornerRadius::same(10),
+            rad,
             Stroke::new(1.0_f32, theme::BORDER),
             StrokeKind::Inside,
         );
@@ -3251,4 +3252,19 @@ fn push_sample(buf: &mut VecDeque<f32>, val: f32) {
         buf.pop_front();
     }
     buf.push_back(val);
+}
+
+fn paint_canvas_gradient(p: &egui::Painter, rect: Rect) {
+    let mut mesh = egui::Mesh::default();
+    let idx = mesh.vertices.len() as u32;
+    let c_tl = theme::GRADIENT_TOP_LEFT;
+    let c_mid = theme::GRADIENT_MID;
+    let c_br = theme::CANVAS_BG;
+    mesh.colored_vertex(rect.left_top(), c_tl);
+    mesh.colored_vertex(rect.right_top(), c_mid);
+    mesh.colored_vertex(rect.right_bottom(), c_br);
+    mesh.colored_vertex(rect.left_bottom(), c_mid);
+    mesh.add_triangle(idx, idx + 1, idx + 2);
+    mesh.add_triangle(idx, idx + 2, idx + 3);
+    p.add(egui::Shape::mesh(mesh));
 }

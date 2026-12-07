@@ -1,35 +1,39 @@
-//! Longshot Launcher v1.3.1 layered charcoal surfaces with Telekinesis cyan-blue accents.
+//! Longshot Launcher charcoal surfaces with Alakazam yellow/gold Telekinesis palette.
 #![allow(dead_code)]
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
-// Layered charcoal surfaces
-pub const CANVAS_BG: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1d); // #191a1d window background
-pub const CHROME_BG: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1d); // #191a1d top/bottom chrome
+// Neutral charcoal surfaces (Longshot Launcher)
+pub const CANVAS_BG: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1d); // #191a1d base window canvas
+pub const GRADIENT_TOP_LEFT: Color32 = Color32::from_rgb(0x26, 0x23, 0x1b); // #26231b warm gold-charcoal
+pub const GRADIENT_MID: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x20); // #1c1d20 mid-canvas
+pub const CHROME_BG: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1d);
 pub const CARD_BG: Color32 = Color32::from_rgb(0x23, 0x24, 0x28); // #232428 primary cards & panels
-pub const ELEVATED_BG: Color32 = Color32::from_rgb(0x23, 0x24, 0x28); // #232428
-pub const SURFACE_BG: Color32 = Color32::from_rgb(0x23, 0x24, 0x28); // #232428
-pub const INSET_BG: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1f); // #1b1c1f nested rows & inset path fields
-pub const CONTROL_BG: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x32); // #2b2d32 secondary pills & active nav fill
+pub const INSET_BG: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1f); // #1b1c1f inset rows & path fields
+pub const CONTROL_BG: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x32); // #2b2d32 secondary pills & active nav
 pub const CONTROL_HOVER: Color32 = Color32::from_rgb(0x34, 0x37, 0x3e); // #34373e hover
 
 // Borders
-pub const BORDER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36); // #2e3036 1px hairline
+pub const BORDER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36); // #2e3036
 pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x34, 0x37, 0x3e);
 pub const CARD_BORDER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36);
 pub const TRACK_BG: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1f);
-pub const TAIL_SEGMENT: Color32 = Color32::from_rgb(0x4a, 0x4d, 0x55); // #4a4d55
+pub const TAIL_SEGMENT: Color32 = Color32::from_rgb(0x4a, 0x4d, 0x55);
 
-// Accents
-pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0x12, 0x69, 0xcc); // #1269cc
-pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(0x19, 0x76, 0xe2); // #1976e2
-pub const ACCENT_SECONDARY: Color32 = Color32::from_rgb(0x6d, 0x9a, 0xc7); // #6d9ac7
-pub const ACCENT_TELEMETRY: Color32 = Color32::from_rgb(0x51, 0xee, 0xfc); // #51eefc
+// Alakazam Yellow / Gold Palette
+pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0xe2, 0xad, 0x2e); // #e2ad2e Brand Gold
+pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(0xf5, 0xc8, 0x4b); // #f5c84b Bright Psychic Highlight
+pub const ACCENT_PRIMARY_PRESSED: Color32 = Color32::from_rgb(0xc7, 0x94, 0x20); // #c79420 Pressed Gold
+pub const ACCENT_SECONDARY: Color32 = Color32::from_rgb(0xb8, 0x8b, 0x32); // #b88b32 Muted Ochre
+pub const ACCENT_TELEMETRY: Color32 = Color32::from_rgb(0xf5, 0xc8, 0x4b); // #f5c84b
+pub const GOLD_TINT_BG: Color32 = Color32::from_rgb(0x2a, 0x25, 0x1a); // #2a251a Subtle Gold Tint
+pub const GOLD_TINT_BORDER: Color32 = Color32::from_rgb(0x5c, 0x49, 0x22); // #5c4922
+pub const ON_GOLD_INK: Color32 = Color32::from_rgb(0x16, 0x16, 0x18); // #161618 dark charcoal on gold
 
 // Storage category accents
-pub const CAT_GAMES: Color32 = Color32::from_rgb(0x6d, 0x9a, 0xc7); // #6d9ac7
-pub const CAT_STAGING: Color32 = Color32::from_rgb(0xd4, 0xa2, 0x59); // #d4a259
-pub const CAT_RUNNERS: Color32 = Color32::from_rgb(0x51, 0xee, 0xfc); // #51eefc
+pub const CAT_GAMES: Color32 = Color32::from_rgb(0xe2, 0xad, 0x2e); // #e2ad2e
+pub const CAT_STAGING: Color32 = Color32::from_rgb(0xb8, 0x8b, 0x32); // #b88b32
+pub const CAT_RUNNERS: Color32 = Color32::from_rgb(0xf5, 0xc8, 0x4b); // #f5c84b
 pub const CAT_PREFIXES: Color32 = Color32::from_rgb(0x51, 0xb6, 0x88); // #51b688
 pub const CAT_SNAPSHOTS: Color32 = Color32::from_rgb(0x8b, 0x7c, 0xf6); // #8b7cf6
 pub const CAT_ART: Color32 = Color32::from_rgb(0xe4, 0xe4, 0xe7); // #e4e4e7
@@ -48,7 +52,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9c, 0xa0, 0xaa); // #9ca0aa
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8e, 0x92, 0x9b); // #8e929b
 
 pub const STATUS_OK: Color32 = BADGE_OK_FG;
-pub const STATUS_WARN: Color32 = CAT_STAGING;
+pub const STATUS_WARN: Color32 = ACCENT_PRIMARY;
 pub const STATUS_ERR: Color32 = CORAL_BG;
 
 // Type scale
@@ -58,6 +62,7 @@ pub const FONT_BODY: f32 = 12.5;
 pub const FONT_CAPTION: f32 = 11.5;
 
 // Geometry
+pub const WINDOW_RADIUS: u8 = 16;
 pub const RADIUS_CARD: CornerRadius = CornerRadius::same(12);
 pub const RADIUS_INSET: CornerRadius = CornerRadius::same(10);
 pub const RADIUS_CONTROL: CornerRadius = CornerRadius::same(8);
@@ -174,7 +179,7 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.active.bg_fill = ACCENT_PRIMARY;
     v.widgets.active.weak_bg_fill = ACCENT_PRIMARY;
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_TELEMETRY);
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, ON_GOLD_INK);
     v.widgets.active.corner_radius = RADIUS_CONTROL;
 
     v.selection.bg_fill = ACCENT_PRIMARY;

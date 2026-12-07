@@ -1,4 +1,4 @@
-//! Longshot v1.3.1 & Telekinesis standardized widgets with Phosphor icons.
+//! Longshot v1.3.1 & Alakazam-gold Telekinesis widgets with Phosphor icons.
 #![allow(dead_code)]
 
 use crate::{icons, theme};
@@ -10,30 +10,29 @@ use egui::{
 const ICON_TEXT_GAP: f32 = 6.0;
 const PAD_X: f32 = 12.0;
 
+/// Geometric bent-spoon + psychic-arc mark in Alakazam gold (#e2ad2e / #f5c84b).
 pub fn telekinesis_mark(p: &Painter, c: Pos2, size: f32) {
     let r = size * 0.44;
-    let hex = vec![
-        pos2(c.x, c.y - r),
-        pos2(c.x + r * 0.88, c.y - r * 0.45),
-        pos2(c.x + r * 0.88, c.y + r * 0.45),
-        pos2(c.x, c.y + r),
-        pos2(c.x - r * 0.88, c.y + r * 0.45),
-        pos2(c.x - r * 0.88, c.y - r * 0.45),
-    ];
-    p.add(Shape::closed_line(
-        hex,
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - r * 0.85, c.y - r * 0.35),
+            pos2(c.x, c.y - r * 0.92),
+            pos2(c.x + r * 0.85, c.y - r * 0.35),
+        ],
         Stroke::new(1.6_f32, theme::ACCENT_TELEMETRY),
     ));
-    p.line_segment(
-        [
-            pos2(c.x - r * 0.42, c.y - r * 0.18),
-            pos2(c.x + r * 0.42, c.y - r * 0.18),
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - r * 0.55, c.y + r * 0.72),
+            pos2(c.x + r * 0.05, c.y + r * 0.05),
+            pos2(c.x + r * 0.45, c.y + r * 0.35),
         ],
-        Stroke::new(1.6_f32, theme::TEXT_PRIMARY),
-    );
-    p.line_segment(
-        [pos2(c.x, c.y - r * 0.18), pos2(c.x, c.y + r * 0.48)],
-        Stroke::new(1.6_f32, theme::TEXT_PRIMARY),
+        Stroke::new(1.8_f32, theme::ACCENT_PRIMARY),
+    ));
+    p.circle_stroke(
+        pos2(c.x + r * 0.62, c.y + r * 0.52),
+        r * 0.24,
+        Stroke::new(1.6_f32, theme::ACCENT_TELEMETRY),
     );
 }
 
@@ -46,7 +45,7 @@ pub fn primary_button(
 ) -> Response {
     let text_galley =
         ui.painter()
-            .layout_no_wrap(label.to_string(), theme::body_font(), theme::TEXT_PRIMARY);
+            .layout_no_wrap(label.to_string(), theme::body_font(), theme::ON_GOLD_INK);
     let icon_w = if glyph.is_some() {
         14.0 + ICON_TEXT_GAP
     } else {
@@ -57,7 +56,7 @@ pub fn primary_button(
 
     let (rect, resp) = ui.allocate_exact_size(vec2(final_w, height), Sense::click());
     let bg = if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(0x0e, 0x54, 0xa8)
+        theme::ACCENT_PRIMARY_PRESSED
     } else if resp.hovered() {
         theme::ACCENT_PRIMARY_HOVER
     } else {
@@ -74,7 +73,7 @@ pub fn primary_button(
             pos2(start_x + 7.0, rect.center().y),
             g,
             13.5,
-            theme::TEXT_PRIMARY,
+            theme::ON_GOLD_INK,
         );
     }
     p.galley(
@@ -83,7 +82,7 @@ pub fn primary_button(
             rect.center().y - text_galley.size().y * 0.5,
         ),
         text_galley,
-        theme::TEXT_PRIMARY,
+        theme::ON_GOLD_INK,
     );
     resp
 }
@@ -155,7 +154,6 @@ pub fn coral_destructive_button(ui: &mut Ui, label: &str, width: f32, height: f3
     resp
 }
 
-/// Stacked icon-above-label navigation tab (46px height, 8px radius, #2b2d32 active pill fill).
 pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
@@ -177,7 +175,13 @@ pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> R
     } else {
         theme::TEXT_MUTED
     };
-    icons::paint_glyph(p, pos2(rect.center().x, rect.min.y + 16.0), glyph, 15.0, fg);
+    icons::paint_glyph(
+        p,
+        pos2(rect.center().x, rect.min.y + 16.0),
+        glyph,
+        15.0,
+        if active { theme::ACCENT_TELEMETRY } else { fg },
+    );
     p.text(
         pos2(rect.center().x, rect.max.y - 11.0),
         Align2::CENTER_CENTER,
@@ -208,6 +212,15 @@ pub fn sub_tab(ui: &mut Ui, label: &str, active: bool) -> Response {
         theme::body_font(),
         color,
     );
+    if active {
+        ui.painter().line_segment(
+            [
+                pos2(rect.min.x + 2.0, rect.max.y - 1.0),
+                pos2(rect.max.x - 2.0, rect.max.y - 1.0),
+            ],
+            Stroke::new(2.0_f32, theme::ACCENT_TELEMETRY),
+        );
+    }
     resp
 }
 
@@ -220,7 +233,9 @@ pub fn icon_button(ui: &mut Ui, size: Vec2, active: bool, tooltip: &str, glyph: 
     };
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS_CONTROL, bg);
-    let fg = if active || resp.hovered() {
+    let fg = if active {
+        theme::ACCENT_TELEMETRY
+    } else if resp.hovered() {
         theme::TEXT_PRIMARY
     } else {
         theme::TEXT_BODY
@@ -229,7 +244,6 @@ pub fn icon_button(ui: &mut Ui, size: Vec2, active: bool, tooltip: &str, glyph: 
     resp.on_hover_text(tooltip)
 }
 
-/// Circular 28x28px window caption button (`-`, `□`, `×`) in #2b2d32.
 pub fn circle_caption_button(ui: &mut Ui, glyph: &str, is_close: bool, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
     let bg = if resp.hovered() {
@@ -322,14 +336,14 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     let p = ui.painter();
     let box_rect = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 7.5), vec2(15.0, 15.0));
     let bg = if *checked {
-        theme::ACCENT_PRIMARY
+        theme::ACCENT_TELEMETRY
     } else if resp.hovered() {
         theme::CONTROL_HOVER
     } else {
         theme::INSET_BG
     };
     let border = if *checked {
-        theme::ACCENT_PRIMARY
+        theme::ACCENT_TELEMETRY
     } else {
         theme::BORDER_CONTROL
     };
@@ -341,13 +355,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
         StrokeKind::Inside,
     );
     if *checked {
-        icons::paint_glyph(
-            p,
-            box_rect.center(),
-            icons::CHECK,
-            11.0,
-            theme::TEXT_PRIMARY,
-        );
+        icons::paint_glyph(p, box_rect.center(), icons::CHECK, 11.0, theme::ON_GOLD_INK);
     }
     p.text(
         pos2(box_rect.max.x + 8.0, rect.center().y),
@@ -392,7 +400,12 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     } else {
         pill.min.x + 9.0
     };
-    p.circle_filled(pos2(knob_x, pill.center().y), 6.0, theme::TEXT_PRIMARY);
+    let knob_col = if *value {
+        theme::ON_GOLD_INK
+    } else {
+        theme::TEXT_PRIMARY
+    };
+    p.circle_filled(pos2(knob_x, pill.center().y), 6.0, knob_col);
     resp
 }
 
