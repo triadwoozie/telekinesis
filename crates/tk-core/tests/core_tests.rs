@@ -582,6 +582,15 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
     .unwrap();
     assert_eq!(entry.cover_path, None);
     assert_eq!(entry.hero_path, Some(banner_dir.join("banner-only.jpg")));
+
+    // Test migration helper from banners/<slug>.jpg -> coverart/<slug>.png
+    let replaced =
+        tk_core::steam::find_lutris_coverart_replacement(&banner_dir.join("blender.jpg"));
+    assert_eq!(replaced, Some(cover_dir.join("blender.png")));
+    assert_eq!(
+        tk_core::steam::find_lutris_coverart_replacement(&banner_dir.join("banner-only.jpg")),
+        None
+    );
 }
 
 #[test]

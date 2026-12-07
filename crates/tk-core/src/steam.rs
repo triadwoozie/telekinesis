@@ -21,6 +21,30 @@ struct StoreSearchItem {
     name: String,
 }
 
+/// If `cover_path` points into a Lutris `banners/` folder, checks the sibling
+/// `coverart/` directory for `<stem>.jpg` / `.png` / `.jpeg` / `.webp`.
+pub fn find_lutris_coverart_replacement(cover_path: &Path) -> Option<PathBuf> {
+    let parent = cover_path.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) != Some("banners") {
+        return None;
+    }
+    let root = parent.parent()?;
+    let stem = cover_path.file_stem()?.to_str()?;
+    let coverart_dir = root.join("coverart");
+    for ext in ["jpg", "png", "jpeg", "webp"] {
+        let candidate = coverart_dir.join(format!("{stem}.{ext}"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Returns `true` if `path` is a readable image whose width exceeds its height.
+pub fn is_landscape_image(path: &Path) -> bool {
+    image::image_dimensions(path).is_ok_and(|(w, h)| w > h)
+}
+
 /// Cleans FitGirl repack suffixes from a title before querying Steam Store Search.
 pub fn normalize_game_title(raw: &str) -> String {
     let mut s = raw.to_string();

@@ -3,8 +3,8 @@ use crate::backend::BackendCommand;
 use crate::theme;
 use crate::view_model::InspectorTab;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
-    vec2,
+    self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 use tk_core::{Fsr4Mode, GameEntry, GamePlatform};
 
@@ -22,9 +22,11 @@ pub struct PosterGridMetrics {
 pub fn compute_poster_grid_metrics(avail_width: f32) -> PosterGridMetrics {
     let cols = if avail_width < 1150.0 { 5 } else { 6 };
     let gutter = 14.0;
-    let cover_w = ((avail_width - gutter * (cols as f32 - 1.0)) / cols as f32).max(110.0);
+    let cover_w = ((avail_width - gutter * (cols - 1) as f32) / cols as f32)
+        .floor()
+        .max(110.0);
     let cover_h = (cover_w * 1.5).round();
-    let footer_h = 44.0;
+    let footer_h = 46.0;
     PosterGridMetrics {
         cols,
         gutter,
@@ -33,6 +35,32 @@ pub fn compute_poster_grid_metrics(avail_width: f32) -> PosterGridMetrics {
         footer_h,
         total_card_h: cover_h + footer_h,
     }
+}
+
+/// Computes center-crop UV coordinates so any aspect-ratio texture fills a 2:3 rect without stretching,
+/// with optional hover zoom applied inside the cropped region.
+pub fn center_crop_uv(tex_size: [f32; 2], target_size: [f32; 2], zoom: f32) -> Rect {
+    let tex_w = tex_size[0].max(1.0);
+    let tex_h = tex_size[1].max(1.0);
+    let tgt_w = target_size[0].max(1.0);
+    let tgt_h = target_size[1].max(1.0);
+
+    let tex_aspect = tex_w / tex_h;
+    let tgt_aspect = tgt_w / tgt_h;
+
+    let (u_span, v_span) = if tex_aspect > tgt_aspect {
+        ((tgt_aspect / tex_aspect).clamp(0.01, 1.0), 1.0)
+    } else {
+        (1.0, (tex_aspect / tgt_aspect).clamp(0.01, 1.0))
+    };
+
+    let z = zoom.max(1.0);
+    let u_half = (u_span / z) * 0.5;
+    let v_half = (v_span / z) * 0.5;
+    Rect::from_min_max(
+        pos2(0.5 - u_half, 0.5 - v_half),
+        pos2(0.5 + u_half, 0.5 + v_half),
+    )
 }
 
 pub fn render_cover_card(
@@ -69,15 +97,14 @@ pub fn render_cover_card(
     }
 
     if let Some(tex) = cover_tex {
+        let tex_sz = tex.size_vec2();
         let zoom = 1.0 + 0.03 * hover_t;
-        let uv_margin = (1.0 - 1.0 / zoom) * 0.5;
-        let uv = Rect::from_min_max(
-            pos2(uv_margin, uv_margin),
-            pos2(1.0 - uv_margin, 1.0 - uv_margin),
+        let uv = center_crop_uv(
+            [tex_sz.x, tex_sz.y],
+            [cover_rect.width(), cover_rect.height()],
+            zoom,
         );
         egui::Image::new((tex.id(), cover_rect.size()))
-            .fit_to_exact_size(cover_rect.size())
-            .maintain_aspect_ratio(true)
             .uv(uv)
             .corner_radius(radius)
             .paint_at(ui, cover_rect);
@@ -222,24 +249,11 @@ pub fn render_cover_card(
         });
     }
 
-    // Footer metadata block (44px total height, 8px top padding):
-    // 1-line truncated game title (13px SemiBold #f0ede6) + 1-line platform/runner (11px #7e808a)
+    // 46px card footer: 8px top padding + truncated 13px title + truncated 11px runner subtitle
     let footer_inner = Rect::from_min_max(
         pos2(footer_rect.min.x, footer_rect.min.y + 8.0),
         footer_rect.max,
     );
-    let p = ui.painter();
-    let title_galley = p.layout_no_wrap(
-        truncate_with_ellipsis(&game.title, metrics.cover_w, 13.0, p),
-        FontId::proportional(13.0),
-        theme::TEXT_PRIMARY,
-    );
-    p.galley(
-        Pos2::new(footer_inner.min.x, footer_inner.min.y),
-        title_galley,
-        theme::TEXT_PRIMARY,
-    );
-
     let sub_text = if is_running {
         "Running"
     } else if !game.runner_id.trim().is_empty() {
@@ -255,43 +269,21 @@ pub fn render_cover_card(
     } else {
         Color32::from_rgb(0x7e, 0x80, 0x8a)
     };
-    let sub_galley = p.layout_no_wrap(
-        truncate_with_ellipsis(sub_text, metrics.cover_w, 11.0, p),
-        FontId::proportional(11.0),
-        sub_color,
-    );
-    p.galley(
-        Pos2::new(footer_inner.min.x, footer_inner.min.y + 18.0),
-        sub_galley,
-        sub_color,
-    );
-}
 
-fn truncate_with_ellipsis(text: &str, max_width: f32, font_size: f32, p: &egui::Painter) -> String {
-    let font = FontId::proportional(font_size);
-    if p.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
-        .size()
-        .x
-        <= max_width
-    {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for ch in text.chars() {
-        let mut candidate = out.clone();
-        candidate.push(ch);
-        candidate.push_str("...");
-        if p.layout_no_wrap(candidate, font.clone(), Color32::WHITE)
-            .size()
-            .x
-            > max_width
-        {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push_str("...");
-    out
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_inner), |ui| {
+        ui.set_width(metrics.cover_w);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add(
+            Label::new(
+                RichText::new(&game.title)
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .truncate(),
+        );
+        ui.add(Label::new(RichText::new(sub_text).size(11.0).color(sub_color)).truncate());
+    });
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -319,11 +311,20 @@ mod tests {
         assert_eq!(narrow.cols, 5);
         assert_eq!(narrow.gutter, 14.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
-        assert_eq!(narrow.total_card_h, narrow.cover_h + 44.0);
+        assert_eq!(narrow.total_card_h, narrow.cover_h + 46.0);
 
         let wide = compute_poster_grid_metrics(1200.0);
         assert_eq!(wide.cols, 6);
         assert_eq!(wide.cover_h, (wide.cover_w * 1.5).round());
-        assert_eq!(wide.total_card_h, wide.cover_h + 44.0);
+        assert_eq!(wide.total_card_h, wide.cover_h + 46.0);
+    }
+
+    #[test]
+    fn center_crop_uv_preserves_2_3_without_stretching() {
+        // Wide 16:9 image cropped into 2:3
+        let uv = center_crop_uv([1920.0, 1080.0], [200.0, 300.0], 1.0);
+        assert!((uv.min.y - 0.0).abs() < 1e-4);
+        assert!((uv.max.y - 1.0).abs() < 1e-4);
+        assert!(uv.width() < 0.5);
     }
 }

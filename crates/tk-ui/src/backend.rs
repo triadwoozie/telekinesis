@@ -15,7 +15,7 @@ use tk_core::lutris::{
 };
 use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
-use tk_core::steam::resolve_steam_art;
+use tk_core::steam::{find_lutris_coverart_replacement, is_landscape_image, resolve_steam_art};
 use tk_core::{
     AppPaths, Database, DefenderExclusionRecord, DependencyKind, DriveSpaceInfo, Fsr4Mode,
     GameEntry, GamePlatform, GameSnapshot, InstallJob, InstallStage, LinuwuxConfig,
@@ -316,7 +316,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                     let _ = event_tx
                         .send(UiEvent::InitialState {
                             settings: settings.clone(),
-                            games,
+                            games: games.clone(),
                             jobs,
                             runners,
                             drives,
@@ -324,6 +324,74 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         })
                         .await;
                     ctx.request_repaint();
+
+                    // Migrate any existing Lutris banners/ covers to 2:3 coverart/ or Steam 600x900
+                    let db_art = Arc::clone(&db);
+                    let tx_art = event_tx.clone();
+                    let ctx_art = ctx.clone();
+                    let http_art = http_client.clone();
+                    let art_dir = paths.art_dir.clone();
+                    tokio::spawn(async move {
+                        let mut needs_steam: Vec<GameEntry> = Vec::new();
+                        let mut updated_local = false;
+
+                        for mut game in games {
+                            let mut replaced = false;
+                            if let Some(ref cur_cover) = game.cover_path.clone()
+                                && let Some(vert) = find_lutris_coverart_replacement(cur_cover)
+                            {
+                                if game.hero_path.is_none() {
+                                    game.hero_path = Some(cur_cover.clone());
+                                }
+                                game.cover_path = Some(vert);
+                                let g = db_art.lock().await;
+                                if g.upsert_game(&game).is_ok() {
+                                    updated_local = true;
+                                }
+                                replaced = true;
+                            }
+                            let still_needs_vertical = game.cover_path.is_none()
+                                || (!replaced
+                                    && game.cover_path.as_deref().is_some_and(is_landscape_image));
+                            if still_needs_vertical {
+                                needs_steam.push(game);
+                            }
+                        }
+
+                        if updated_local {
+                            let g = db_art.lock().await;
+                            let _ = tx_art
+                                .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                                .await;
+                            ctx_art.request_repaint();
+                        }
+
+                        let mut updated_steam = false;
+                        for mut game in needs_steam {
+                            if let Ok(Some(art)) =
+                                resolve_steam_art(&http_art, &game.title, &art_dir).await
+                                && art.cover_path.exists()
+                                && !is_landscape_image(&art.cover_path)
+                            {
+                                game.steam_app_id = Some(art.app_id);
+                                game.cover_path = Some(art.cover_path);
+                                if game.hero_path.is_none() && art.hero_path.exists() {
+                                    game.hero_path = Some(art.hero_path);
+                                }
+                                let g = db_art.lock().await;
+                                if g.upsert_game(&game).is_ok() {
+                                    updated_steam = true;
+                                }
+                            }
+                        }
+                        if updated_steam {
+                            let g = db_art.lock().await;
+                            let _ = tx_art
+                                .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                                .await;
+                            ctx_art.request_repaint();
+                        }
+                    });
                 }
 
                 // Background 2-second telemetry & live process polling task

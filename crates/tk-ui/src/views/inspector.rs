@@ -1,0 +1,610 @@
+use crate::app::TelekinesisApp;
+use crate::backend::BackendCommand;
+use crate::{icons, theme, widgets};
+use eframe::egui::{
+    self, Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
+    vec2,
+};
+use tk_core::{Fsr4Mode, GamePlatform};
+
+pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &mut Ui) {
+    ui.set_max_width(ui.available_width());
+
+    let Some(selected_id) = app.inspector_game_id.clone() else {
+        ui.add_space(20.0);
+        ui.add(
+            Label::new(
+                RichText::new("Select a game card to inspect its Proton runner, FSR 4 flags, Wine dependencies, and CoW snapshots.")
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT_MUTED),
+            )
+            .wrap(),
+        );
+        return;
+    };
+
+    let Some(mut game) = app.games.iter().find(|g| g.game_id == selected_id).cloned() else {
+        return;
+    };
+
+    if let Some(hero) = app.load_hero_texture(ctx, &game) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
+        egui::Image::new((hero.id(), rect.size()))
+            .corner_radius(theme::RADIUS_INSET)
+            .paint_at(ui, rect);
+        ui.painter().rect_stroke(
+            rect,
+            theme::RADIUS_INSET,
+            Stroke::new(1.0_f32, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        ui.add_space(8.0);
+    }
+
+    // Wrap title strictly within available_width (18px SemiBold #f0ede6, clamped visually to 2 lines)
+    let title_w = ui.available_width();
+    let title_text = clamp_to_two_lines(ui, &game.title, 18.0, title_w);
+    ui.add(
+        Label::new(
+            RichText::new(title_text)
+                .size(18.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        )
+        .wrap(),
+    );
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(
+            Label::new(
+                RichText::new(format!(
+                    "v{} · AppID {}",
+                    game.file_version.as_deref().unwrap_or("1.0"),
+                    game.steam_app_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "Local".to_string())
+                ))
+                .size(theme::FONT_CAPTION)
+                .color(theme::TEXT_MUTED),
+            )
+            .truncate(),
+        );
+        if game.platform == GamePlatform::LinuxNative {
+            widgets::status_pill(ui, "Native", theme::BADGE_OK_BG, theme::BADGE_OK_FG);
+        }
+    });
+    ui.add_space(10.0);
+
+    let is_running = app.running_ids.contains(&game.game_id);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let secondary_w = 30.0;
+        let play_w = (ui.available_width() - secondary_w - 8.0).max(80.0);
+        if widgets::primary_button(
+            ui,
+            Some(icons::PLAY),
+            if is_running { "Running" } else { "Play" },
+            Some(play_w),
+            32.0,
+        )
+        .clicked()
+            && !is_running
+        {
+            app.send_cmd(BackendCommand::LaunchGame {
+                game_id: game.game_id.clone(),
+            });
+        }
+        if widgets::icon_button(
+            ui,
+            vec2(secondary_w, 32.0),
+            false,
+            "Open Install Folder",
+            icons::FOLDER_OPEN,
+        )
+        .clicked()
+        {
+            let _ = std::process::Command::new(if cfg!(target_os = "windows") {
+                "explorer"
+            } else {
+                "xdg-open"
+            })
+            .arg(&game.install_dir)
+            .spawn();
+        }
+    });
+
+    let mut fav = app.favorites.contains(&game.game_id);
+    if widgets::checkbox(ui, &mut fav, "Favorite").clicked() {
+        if fav {
+            app.favorites.insert(game.game_id.clone());
+        } else {
+            app.favorites.remove(&game.game_id);
+        }
+    }
+
+    if game.platform == GamePlatform::WindowsProton {
+        ui.add_space(10.0);
+        section_card(ui, |ui| {
+            ui.label(
+                RichText::new("RUNTIME & FSR 4")
+                    .size(11.0)
+                    .strong()
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+            let mut changed = false;
+            egui::ComboBox::from_id_salt("insp_runner")
+                .selected_text(&game.runner_id)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for r in &app.runners {
+                        if ui
+                            .selectable_value(
+                                &mut game.runner_id,
+                                r.runner_id.clone(),
+                                format!("{} ({})", r.kind.as_str(), r.version),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+
+            let mut fsr4_on = game.fsr4_mode != Fsr4Mode::Off;
+            if widgets::toggle_switch(ui, &mut fsr4_on, "FSR 4 Upgrade").clicked() {
+                game.fsr4_mode = if fsr4_on {
+                    Fsr4Mode::Rdna4
+                } else {
+                    Fsr4Mode::Off
+                };
+                changed = true;
+            }
+            if fsr4_on {
+                egui::ComboBox::from_id_salt("insp_fsr4_arch")
+                    .selected_text(game.fsr4_mode.as_str())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for m in [Fsr4Mode::Rdna4, Fsr4Mode::Rdna3] {
+                            if ui
+                                .selectable_value(&mut game.fsr4_mode, m, m.as_str())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                if widgets::toggle_switch(ui, &mut game.fsr4_indicator, "FSR 4 Indicator").clicked()
+                {
+                    changed = true;
+                }
+            }
+            if changed {
+                app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+            }
+        });
+    }
+
+    ui.add_space(10.0);
+    section_card(ui, |ui| {
+        ui.label(
+            RichText::new("GAMESCOPE & MANGOHUD")
+                .size(11.0)
+                .strong()
+                .color(theme::TEXT_FAINT),
+        );
+        ui.add_space(6.0);
+        let mut changed = false;
+        if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope").clicked() {
+            changed = true;
+        }
+        if game.gamescope_enabled
+            && ui
+                .add_sized(
+                    vec2(ui.available_width(), 28.0),
+                    egui::TextEdit::singleline(&mut game.gamescope_args),
+                )
+                .changed()
+        {
+            changed = true;
+        }
+        if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked() {
+            changed = true;
+        }
+        if widgets::toggle_switch(ui, &mut game.gamemode_enabled, "GameMode").clicked() {
+            changed = true;
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Launch Arguments")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
+        if ui
+            .add_sized(
+                vec2(ui.available_width(), 28.0),
+                egui::TextEdit::singleline(&mut game.launch_args).hint_text("--arg1 --arg2"),
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        if !game.env_vars.is_empty() {
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(format!("Environment Variables: {}", game.env_vars.len()))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .truncate(),
+            );
+        }
+        if changed {
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+        }
+    });
+
+    #[cfg(target_os = "windows")]
+    {
+        ui.add_space(10.0);
+        let is_excluded = app.defender_exclusions.iter().any(|e| {
+            game.install_dir.starts_with(&e.target_path) || e.target_path == game.install_dir
+        }) || app
+            .defender_cache
+            .get(&game.game_id)
+            .is_some_and(|d| d.path_excluded);
+        section_card(ui, |ui| {
+            ui.label(
+                RichText::new("WINDOWS DEFENDER")
+                    .size(11.0)
+                    .strong()
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if is_excluded {
+                    widgets::status_pill(ui, "Excluded", theme::BADGE_OK_BG, theme::BADGE_OK_FG);
+                } else {
+                    widgets::status_pill(ui, "Not Excluded", theme::CONTROL_BG, theme::TEXT_MUTED);
+                }
+                if widgets::secondary_button(
+                    ui,
+                    None,
+                    if is_excluded {
+                        "Remove Exclusion"
+                    } else {
+                        "Exclude Folder"
+                    },
+                    None,
+                    26.0,
+                )
+                .clicked()
+                {
+                    app.send_cmd(BackendCommand::SetDefenderExclusion {
+                        game_id: game.game_id.clone(),
+                        path: game.install_dir.clone(),
+                        exclude: !is_excluded,
+                    });
+                }
+            });
+
+            if let Some(alert) = app
+                .quarantine_alerts
+                .iter()
+                .find(|a| {
+                    a.file_path.starts_with(&game.install_dir)
+                        || game.install_dir.starts_with(&a.file_path)
+                })
+                .cloned()
+            {
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+                    .stroke(Stroke::new(1.0_f32, theme::CORAL_BG))
+                    .corner_radius(theme::RADIUS_CONTROL)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "Quarantined: {}",
+                                        alert.file_path.display()
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                            ui.add_space(6.0);
+                            if widgets::primary_button(ui, None, "Restore & Exclude", None, 26.0)
+                                .clicked()
+                            {
+                                app.send_cmd(BackendCommand::RestoreQuarantine {
+                                    game_id: game.game_id.clone(),
+                                    threat_name: alert.threat_name,
+                                    file_path: alert.file_path,
+                                });
+                            }
+                        });
+                    });
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    if game.platform == GamePlatform::WindowsProton {
+        ui.add_space(10.0);
+        section_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("CPUID / HYPERVISOR BYPASS")
+                        .size(11.0)
+                        .strong()
+                        .color(theme::TEXT_FAINT),
+                );
+                if game.linuwux_config.enabled {
+                    let ready = app
+                        .cpuid_audit
+                        .as_ref()
+                        .is_some_and(|a| a.is_linuwux_ready());
+                    if ready {
+                        widgets::status_pill(
+                            ui,
+                            "LinUwUx Active",
+                            theme::BADGE_OK_BG,
+                            theme::BADGE_OK_FG,
+                        );
+                    } else {
+                        widgets::status_pill(
+                            ui,
+                            "Action Required",
+                            theme::GOLD_TINT_BG,
+                            theme::ACCENT_TELEMETRY,
+                        );
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let mut changed = false;
+            if widgets::toggle_switch(
+                ui,
+                &mut game.linuwux_config.enabled,
+                "Enable LinUwUx.so LD_PRELOAD",
+            )
+            .clicked()
+            {
+                changed = true;
+            }
+            if game.linuwux_config.enabled {
+                ui.add_space(4.0);
+                if let Some(ref audit) = app.cpuid_audit {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(if audit.umip_active {
+                                "UMIP: Enabled (Needs clearcpuid=umip)"
+                            } else {
+                                "UMIP: Disabled (Ready)"
+                            })
+                            .size(11.5)
+                            .color(if audit.umip_active {
+                                theme::ACCENT_TELEMETRY
+                            } else {
+                                theme::BADGE_OK_FG
+                            }),
+                        );
+                        if audit.umip_active
+                            && widgets::secondary_button(ui, None, "Disable UMIP...", None, 24.0)
+                                .clicked()
+                        {
+                            app.umip_modal_open = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new(if audit.cpuid_fault_native {
+                            "CPUID Faulting: Native Hardware"
+                        } else {
+                            "CPUID Faulting: DKMS Emulation"
+                        })
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if !audit.cpuid_fault_native
+                        && widgets::toggle_switch(
+                            ui,
+                            &mut game.linuwux_config.manage_dkms_module,
+                            "Auto-load DKMS on Launch",
+                        )
+                        .clicked()
+                    {
+                        changed = true;
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("INI Config: AutoLoad=false")
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    if widgets::secondary_button(ui, None, "Re-patch .ini", None, 24.0).clicked() {
+                        app.send_cmd(BackendCommand::RepatchLinuwuxIni {
+                            game_id: game.game_id.clone(),
+                        });
+                    }
+                });
+
+                let prefix_exists = game.prefix_path.join("pfx").exists();
+                ui.add_enabled_ui(!prefix_exists, |ui| {
+                    if widgets::toggle_switch(
+                        ui,
+                        &mut game.linuwux_config.proton_avx,
+                        "PROTON_AVX=1",
+                    )
+                    .clicked()
+                    {
+                        changed = true;
+                    }
+                });
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Assassin's Creed Mirage only — changing after prefix creation invalidates tokens.",
+                        )
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                if widgets::toggle_switch(
+                    ui,
+                    &mut game.linuwux_config.syscall_hack,
+                    "LINUWUX_SYSCALL_HACK=1",
+                )
+                .clicked()
+                {
+                    changed = true;
+                }
+                if widgets::toggle_switch(
+                    ui,
+                    &mut game.linuwux_config.win32u_free_guard,
+                    "LINUWUX_WIN32U_FREE_GUARD=1",
+                )
+                .clicked()
+                {
+                    changed = true;
+                }
+            }
+            if changed {
+                app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+            }
+        });
+    }
+
+    if game.platform == GamePlatform::WindowsProton {
+        ui.add_space(10.0);
+        let deps = app
+            .deps_cache
+            .get(&game.game_id)
+            .cloned()
+            .unwrap_or_default();
+        section_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("DEPENDENCIES")
+                            .size(11.0)
+                            .strong()
+                            .color(theme::TEXT_FAINT),
+                    );
+                    ui.label(
+                        RichText::new(format!("{} installed", deps.len()))
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::secondary_button(ui, None, "Manage", None, 26.0).clicked() {
+                        app.deps_modal_game_id = Some(game.game_id.clone());
+                    }
+                });
+            });
+        });
+    }
+
+    ui.add_space(10.0);
+    let snaps = app
+        .snaps_cache
+        .get(&game.game_id)
+        .cloned()
+        .unwrap_or_default();
+    section_card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("SNAPSHOTS")
+                        .size(11.0)
+                        .strong()
+                        .color(theme::TEXT_FAINT),
+                );
+                ui.label(
+                    RichText::new(format!("{} CoW snapshots", snaps.len()))
+                        .size(theme::FONT_CAPTION)
+                        .color(theme::TEXT_MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::secondary_button(ui, None, "Snapshot", None, 26.0).clicked() {
+                    app.send_cmd(BackendCommand::CreateSnapshot {
+                        game_id: game.game_id.clone(),
+                    });
+                }
+            });
+        });
+        for s in snaps.iter().take(3) {
+            ui.horizontal(|ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(&s.version)
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Rollback").clicked() {
+                        app.send_cmd(BackendCommand::RestoreSnapshot {
+                            game_id: game.game_id.clone(),
+                            snapshot_id: s.id,
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn section_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let avail = ui.available_width();
+    Frame::new()
+        .fill(theme::INSET_BG)
+        .corner_radius(theme::RADIUS_INSET)
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_max_width((avail - 28.0).max(80.0));
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        });
+}
+
+fn clamp_to_two_lines(ui: &Ui, text: &str, font_size: f32, max_width: f32) -> String {
+    let font = egui::FontId::proportional(font_size);
+    let galley = ui.painter().layout(
+        text.to_string(),
+        font.clone(),
+        Color32::WHITE,
+        max_width.max(40.0),
+    );
+    if galley.rows.len() <= 2 {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(ch);
+        candidate.push_str("...");
+        let g = ui
+            .painter()
+            .layout(candidate, font.clone(), Color32::WHITE, max_width.max(40.0));
+        if g.rows.len() > 2 {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push_str("...");
+    out
+}
