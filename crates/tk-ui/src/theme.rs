@@ -62,7 +62,7 @@ pub const FONT_BODY: f32 = 12.5;
 pub const FONT_CAPTION: f32 = 11.5;
 
 // Geometry
-pub const WINDOW_RADIUS: u8 = 16;
+pub const WINDOW_RADIUS: u8 = 12;
 pub const RADIUS_CARD: CornerRadius = CornerRadius::same(12);
 pub const RADIUS_INSET: CornerRadius = CornerRadius::same(10);
 pub const RADIUS_CONTROL: CornerRadius = CornerRadius::same(8);

@@ -8,7 +8,7 @@ use egui::{
 };
 
 const ICON_TEXT_GAP: f32 = 6.0;
-const PAD_X: f32 = 12.0;
+const PAD_X: f32 = 14.0;
 
 /// Geometric bent-spoon + psychic-arc mark in Alakazam gold (#e2ad2e / #f5c84b).
 pub fn telekinesis_mark(p: &Painter, c: Pos2, size: f32) {
@@ -155,19 +155,13 @@ pub fn coral_destructive_button(ui: &mut Ui, label: &str, width: f32, height: f3
 }
 
 pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(11.5),
-        theme::TEXT_PRIMARY,
-    );
-    let width = (galley.size().x + 22.0).max(66.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 46.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(68.0, 46.0), Sense::click());
     let p = ui.painter();
 
     if active {
-        p.rect_filled(rect, theme::RADIUS_CONTROL, theme::CONTROL_BG);
+        p.rect_filled(rect, CornerRadius::same(10), theme::CONTROL_BG);
     } else if resp.hovered() {
-        p.rect_filled(rect, theme::RADIUS_CONTROL, theme::INSET_BG);
+        p.rect_filled(rect, CornerRadius::same(10), theme::INSET_BG);
     }
 
     let fg = if active || resp.hovered() {
@@ -177,16 +171,16 @@ pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> R
     };
     icons::paint_glyph(
         p,
-        pos2(rect.center().x, rect.min.y + 16.0),
+        pos2(rect.center().x, rect.center().y - 8.5),
         glyph,
         15.0,
         if active { theme::ACCENT_TELEMETRY } else { fg },
     );
     p.text(
-        pos2(rect.center().x, rect.max.y - 11.0),
+        pos2(rect.center().x, rect.center().y + 10.5),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.5),
+        FontId::proportional(11.0),
         fg,
     );
     resp
@@ -278,7 +272,7 @@ pub fn status_pill(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
 }
 
 pub fn pill_search_bar(ui: &mut Ui, query: &mut String, width: f32, placeholder: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS_PILL, theme::CONTROL_BG);
     p.rect_stroke(
@@ -296,8 +290,8 @@ pub fn pill_search_bar(ui: &mut Ui, query: &mut String, width: f32, placeholder:
     );
 
     let edit_rect = Rect::from_min_max(
-        pos2(rect.min.x + 28.0, rect.min.y + 4.0),
-        pos2(rect.max.x - 24.0, rect.max.y - 4.0),
+        pos2(rect.min.x + 28.0, rect.min.y + 6.0),
+        pos2(rect.max.x - 24.0, rect.max.y - 6.0),
     );
     ui.put(
         edit_rect,

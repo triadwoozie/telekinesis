@@ -324,103 +324,105 @@ impl TelekinesisApp {
         let active_count = active_jobs(&self.jobs).len();
 
         egui::Panel::top("tk_top_chrome")
-            .exact_size(54.0)
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1d, 215))
-                    .corner_radius(CornerRadius {
-                        nw: theme::WINDOW_RADIUS,
-                        ne: theme::WINDOW_RADIUS,
-                        sw: 0,
-                        se: 0,
-                    })
-                    .inner_margin(Margin::symmetric(16, 4))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
-            )
+            .exact_size(58.0)
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 0)))
             .show_inside(root_ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // Left: Custom painted Telekinesis mark + Telekinesis (15px Bold) + v0.1.0 (11.5px #8e929b)
-                    let (mark_rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                    widgets::telekinesis_mark(ui.painter(), mark_rect.center(), 22.0);
-                    ui.add_space(6.0);
+                let bar_rect = ui.max_rect();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+
+                    // Left: Custom painted Telekinesis mark (20x20px) + Telekinesis (15px Bold) + v0.1.0 (11.5px #8e929b)
+                    let (mark_rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    widgets::telekinesis_mark(ui.painter(), mark_rect.center(), 20.0);
+                    ui.add_space(8.0);
                     ui.label(
                         RichText::new("Telekinesis")
                             .size(15.0)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.label(RichText::new("v0.1.0").size(11.5).color(theme::TEXT_FAINT));
 
-                    // Right: Stacked tabs + Add Repack + 1px divider + circular 28x28 window controls
+                    // Right cluster: all vertically centered on bar midline
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
 
                         if widgets::circle_caption_button(ui, icons::X, true, "Close").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
+                        ui.add_space(6.0);
                         if widgets::circle_caption_button(ui, icons::SQUARE, false, "Maximize")
                             .clicked()
                         {
                             let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
                         }
+                        ui.add_space(6.0);
                         if widgets::circle_caption_button(ui, icons::MINUS, false, "Minimize")
                             .clicked()
                         {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
-                        // 1px vertical divider (#2e3036)
-                        let (div_rect, _) = ui.allocate_exact_size(vec2(1.0, 26.0), Sense::hover());
+                        ui.add_space(12.0);
+                        // 24px-tall 1px #2e3036 vertical separator
+                        let (div_rect, _) = ui.allocate_exact_size(vec2(1.0, 24.0), Sense::hover());
                         ui.painter()
                             .rect_filled(div_rect, CornerRadius::ZERO, theme::BORDER);
+                        ui.add_space(12.0);
 
                         if widgets::primary_button(ui, Some(icons::PLUS), "Add Repack", None, 34.0)
                             .clicked()
                         {
                             self.open_preflight_with(None);
                         }
+                        ui.add_space(12.0);
 
-                        let dl_label = if active_count > 0 {
-                            format!("Downloads ({active_count})")
-                        } else {
-                            "Downloads".to_string()
-                        };
                         for (route, glyph, label) in [
-                            (NavRoute::Settings, icons::GEAR, "Settings".to_string()),
-                            (
-                                NavRoute::RunnersAndPrefixes,
-                                icons::HARD_DRIVES,
-                                "Storage".to_string(),
-                            ),
-                            (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, dl_label),
-                            (
-                                NavRoute::Library,
-                                icons::SQUARES_FOUR,
-                                "Library".to_string(),
-                            ),
+                            (NavRoute::Settings, icons::GEAR, "Settings"),
+                            (NavRoute::RunnersAndPrefixes, icons::HARD_DRIVES, "Storage"),
+                            (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, "Downloads"),
+                            (NavRoute::Library, icons::SQUARES_FOUR, "Library"),
                         ] {
                             let active = self.nav.current() == route;
-                            if widgets::stacked_nav_tab(ui, glyph, &label, active).clicked() {
+                            let resp = widgets::stacked_nav_tab(ui, glyph, label, active);
+                            if route == NavRoute::Downloads && active_count > 0 {
+                                ui.painter().circle_filled(
+                                    pos2(resp.rect.max.x - 10.0, resp.rect.min.y + 10.0),
+                                    3.5,
+                                    theme::ACCENT_TELEMETRY,
+                                );
+                            }
+                            if resp.clicked() {
                                 self.nav.push(route);
                                 if route == NavRoute::RunnersAndPrefixes {
                                     self.send_cmd(BackendCommand::RefreshPrefixStats);
                                 }
                             }
+                            ui.add_space(6.0);
                         }
 
                         // Empty middle region handles window drag without blocking buttons
                         let drag_w = ui.available_width().max(0.0);
                         if drag_w > 4.0 {
                             let (_, drag_resp) =
-                                ui.allocate_exact_size(vec2(drag_w, 44.0), Sense::drag());
+                                ui.allocate_exact_size(vec2(drag_w, 50.0), Sense::drag());
                             if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
                         }
                     });
                 });
+
+                // Subtle bottom divider inside the 58px header bar
+                ui.painter().line_segment(
+                    [
+                        pos2(bar_rect.min.x, bar_rect.max.y),
+                        pos2(bar_rect.max.x, bar_rect.max.y),
+                    ],
+                    Stroke::new(1.0_f32, theme::BORDER),
+                );
             });
     }
 
@@ -853,145 +855,175 @@ impl TelekinesisApp {
         let mut filter_btn_rect = Rect::NOTHING;
 
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::ZERO),
-            )
+            .frame(Frame::NONE)
             .show_inside(root_ui, |ui| {
-                Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(Margin::symmetric(20, 8))
-                    .show(ui, |ui| {
-                        ui.set_height(28.0);
-                        ui.horizontal_centered(|ui| {
+                // Sub-Header (46px height, 24px L/R padding, 1px bottom border #27282d)
+                let (sub_rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+                let sub_inner = Rect::from_min_max(
+                    pos2(sub_rect.min.x + 24.0, sub_rect.min.y),
+                    pos2(sub_rect.max.x - 24.0, sub_rect.max.y),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(sub_inner), |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (idx, (cat, label)) in [
+                            (LibraryCategory::AllGames, "All Games"),
+                            (LibraryCategory::Installed, "Installed"),
+                            (LibraryCategory::Installing, "Installing"),
+                            (LibraryCategory::Favorites, "Favorites"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if idx > 0 {
+                                ui.add_space(18.0);
+                            }
+                            if widgets::sub_tab(ui, label, self.category == cat).clicked() {
+                                self.category = cat;
+                            }
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let active_filters = usize::from(self.filter.fsr4_only)
+                                + usize::from(self.filter.has_prefix_overrides)
+                                + usize::from(self.filter.installing_only);
+                            let filter_label = if active_filters > 0 {
+                                format!("Filter & Sort ({active_filters})")
+                            } else {
+                                "Filter & Sort".to_string()
+                            };
+                            let resp = widgets::secondary_button(
+                                ui,
+                                Some(icons::SLIDERS_HORIZONTAL),
+                                &filter_label,
+                                None,
+                                32.0,
+                            );
+                            filter_btn_rect = resp.rect;
+                            if resp.clicked() {
+                                self.filter_popover_open = !self.filter_popover_open;
+                            }
+
+                            // Grid / List segmented toggle (32x32px buttons inside shared CornerRadius::same(8) container)
+                            Frame::new()
+                                .fill(theme::CONTROL_BG)
+                                .corner_radius(theme::RADIUS_CONTROL)
+                                .inner_margin(Margin::ZERO)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        if widgets::icon_button(
+                                            ui,
+                                            vec2(32.0, 32.0),
+                                            self.view_mode == ViewMode::Grid,
+                                            "Grid View",
+                                            icons::SQUARES_FOUR,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.view_mode = ViewMode::Grid;
+                                        }
+                                        if widgets::icon_button(
+                                            ui,
+                                            vec2(32.0, 32.0),
+                                            self.view_mode == ViewMode::List,
+                                            "List View",
+                                            icons::LIST_BULLETS,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.view_mode = ViewMode::List;
+                                        }
+                                    });
+                                });
+
                             widgets::pill_search_bar(
                                 ui,
                                 &mut self.search_query,
-                                260.0,
+                                240.0,
                                 "Search library",
                             );
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let active_filters = usize::from(self.filter.fsr4_only)
-                                    + usize::from(self.filter.has_prefix_overrides)
-                                    + usize::from(self.filter.installing_only);
-                                let filter_label = if active_filters > 0 {
-                                    format!("Filter & Sort ({active_filters})")
-                                } else {
-                                    "Filter & Sort".to_string()
-                                };
-                                let resp = widgets::secondary_button(
-                                    ui,
-                                    Some(icons::SLIDERS_HORIZONTAL),
-                                    &filter_label,
-                                    None,
-                                    28.0,
-                                );
-                                filter_btn_rect = resp.rect;
-                                if resp.clicked() {
-                                    self.filter_popover_open = !self.filter_popover_open;
-                                }
-
-                                if widgets::icon_button(
-                                    ui,
-                                    vec2(28.0, 28.0),
-                                    self.view_mode == ViewMode::List,
-                                    "List View",
-                                    icons::LIST_BULLETS,
-                                )
-                                .clicked()
-                                {
-                                    self.view_mode = ViewMode::List;
-                                }
-                                if widgets::icon_button(
-                                    ui,
-                                    vec2(28.0, 28.0),
-                                    self.view_mode == ViewMode::Grid,
-                                    "Grid View",
-                                    icons::SQUARES_FOUR,
-                                )
-                                .clicked()
-                                {
-                                    self.view_mode = ViewMode::Grid;
-                                }
-                            });
                         });
                     });
+                });
+                ui.painter().line_segment(
+                    [
+                        pos2(sub_rect.min.x, sub_rect.max.y),
+                        pos2(sub_rect.max.x, sub_rect.max.y),
+                    ],
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x27, 0x28, 0x2d)),
+                );
 
-                Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::same(20))
-                    .show(ui, |ui| {
-                        let override_ids: HashSet<String> = self
-                            .deps_cache
-                            .iter()
-                            .filter(|(_, deps)| !deps.is_empty())
-                            .map(|(id, _)| id.clone())
-                            .collect();
-
-                        let filtered_games: Vec<GameEntry> = filter_and_sort_games(
-                            &self.games,
-                            self.category,
-                            &self.search_query,
-                            self.sort_by,
-                            &self.filter,
-                            &self.favorites,
-                            &override_ids,
-                        )
-                        .into_iter()
-                        .cloned()
+                Frame::NONE.inner_margin(Margin::same(24)).show(ui, |ui| {
+                    let override_ids: HashSet<String> = self
+                        .deps_cache
+                        .iter()
+                        .filter(|(_, deps)| !deps.is_empty())
+                        .map(|(id, _)| id.clone())
                         .collect();
 
-                        let installing: Vec<InstallJob> =
-                            if self.category == LibraryCategory::Favorites {
-                                Vec::new()
-                            } else {
-                                active_jobs(&self.jobs).into_iter().cloned().collect()
-                            };
+                    let filtered_games: Vec<GameEntry> = filter_and_sort_games(
+                        &self.games,
+                        self.category,
+                        &self.search_query,
+                        self.sort_by,
+                        &self.filter,
+                        &self.favorites,
+                        &override_ids,
+                    )
+                    .into_iter()
+                    .cloned()
+                    .collect();
 
-                        if filtered_games.is_empty() && installing.is_empty() {
-                            self.render_onboarding_card(ctx, ui);
-                            return;
-                        }
+                    let installing: Vec<InstallJob> = if self.category == LibraryCategory::Favorites
+                    {
+                        Vec::new()
+                    } else {
+                        active_jobs(&self.jobs).into_iter().cloned().collect()
+                    };
 
-                        ScrollArea::vertical().show(ui, |ui| match self.view_mode {
-                            ViewMode::Grid => {
-                                let cols = 6usize;
-                                let gutter = 14.0;
-                                let avail = ui.available_width();
-                                let card_w = ((avail - gutter * (cols as f32 - 1.0)) / cols as f32)
-                                    .max(110.0);
-                                let cover_h = card_w * 1.5;
+                    if filtered_games.is_empty() && installing.is_empty() {
+                        self.render_onboarding_card(ctx, ui);
+                        return;
+                    }
 
-                                let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
-                                    installing.into_iter().map(|j| (None, Some(j))).collect();
-                                items.extend(filtered_games.into_iter().map(|g| (Some(g), None)));
+                    ScrollArea::vertical().show(ui, |ui| match self.view_mode {
+                        ViewMode::Grid => {
+                            let cols = 6usize;
+                            let gutter = 14.0;
+                            let avail = ui.available_width();
+                            let card_w =
+                                ((avail - gutter * (cols as f32 - 1.0)) / cols as f32).max(110.0);
+                            let cover_h = card_w * 1.5;
 
-                                for row in items.chunks(cols) {
-                                    ui.horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = gutter;
-                                        for (g_opt, j_opt) in row {
-                                            if let Some(g) = g_opt {
-                                                self.render_cover_card(ctx, ui, g, card_w, cover_h);
-                                            } else if let Some(j) = j_opt {
-                                                render_installing_card(ui, j, card_w, cover_h);
-                                            }
+                            let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
+                                installing.into_iter().map(|j| (None, Some(j))).collect();
+                            items.extend(filtered_games.into_iter().map(|g| (Some(g), None)));
+
+                            for row in items.chunks(cols) {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = gutter;
+                                    for (g_opt, j_opt) in row {
+                                        if let Some(g) = g_opt {
+                                            self.render_cover_card(ctx, ui, g, card_w, cover_h);
+                                        } else if let Some(j) = j_opt {
+                                            render_installing_card(ui, j, card_w, cover_h);
                                         }
-                                    });
-                                    ui.add_space(16.0);
-                                }
+                                    }
+                                });
+                                ui.add_space(16.0);
                             }
-                            ViewMode::List => {
-                                for g in &filtered_games {
-                                    self.render_list_row(ctx, ui, g);
-                                    ui.add_space(8.0);
-                                }
+                        }
+                        ViewMode::List => {
+                            for g in &filtered_games {
+                                self.render_list_row(ctx, ui, g);
+                                ui.add_space(8.0);
                             }
-                        });
+                        }
                     });
+                });
             });
 
         if self.filter_popover_open {
@@ -1063,9 +1095,9 @@ impl TelekinesisApp {
             return;
         }
 
-        let card_w = 480.0;
+        let card_w = 540.0;
         let avail_h = ui.available_height();
-        let top_pad = ((avail_h - 240.0) * 0.42).max(24.0);
+        let top_pad = ((avail_h - 260.0) * 0.42).max(24.0);
         let left_pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
 
         ui.add_space(top_pad);
@@ -1075,10 +1107,10 @@ impl TelekinesisApp {
                 .fill(theme::CARD_BG)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
                 .corner_radius(theme::RADIUS_CARD)
-                .inner_margin(Margin::same(24))
+                .inner_margin(Margin::same(28))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        let inner_w = card_w - 48.0;
+                        let inner_w = card_w - 56.0;
                         ui.set_width(inner_w);
 
                         ui.label(
@@ -1102,7 +1134,7 @@ impl TelekinesisApp {
                             let resolve_w = 92.0;
                             let input_w = inner_w - resolve_w - 8.0;
                             let (in_rect, _) =
-                                ui.allocate_exact_size(vec2(input_w, 34.0), Sense::hover());
+                                ui.allocate_exact_size(vec2(input_w, 36.0), Sense::hover());
                             ui.painter().rect_filled(
                                 in_rect,
                                 theme::RADIUS_CONTROL,
@@ -1115,8 +1147,8 @@ impl TelekinesisApp {
                                 StrokeKind::Inside,
                             );
                             let edit_rect = Rect::from_min_max(
-                                pos2(in_rect.min.x + 12.0, in_rect.min.y + 6.0),
-                                pos2(in_rect.max.x - 10.0, in_rect.max.y - 6.0),
+                                pos2(in_rect.min.x + 12.0, in_rect.min.y + 7.0),
+                                pos2(in_rect.max.x - 10.0, in_rect.max.y - 7.0),
                             );
                             ui.put(
                                 edit_rect,
@@ -1125,7 +1157,7 @@ impl TelekinesisApp {
                                     .hint_text("magnet:?xt=urn:btih:..."),
                             );
 
-                            if widgets::primary_button(ui, None, "Resolve", Some(resolve_w), 34.0)
+                            if widgets::primary_button(ui, None, "Resolve", Some(resolve_w), 36.0)
                                 .clicked()
                                 && !self.quick_magnet_input.trim().is_empty()
                             {
@@ -1135,7 +1167,7 @@ impl TelekinesisApp {
                             }
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
 
                         let (div_rect, _) =
                             ui.allocate_exact_size(vec2(inner_w, 16.0), Sense::hover());
@@ -1157,7 +1189,7 @@ impl TelekinesisApp {
                             theme::TEXT_MUTED,
                         );
 
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
 
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
@@ -1167,7 +1199,7 @@ impl TelekinesisApp {
                                 Some(icons::FOLDER_OPEN),
                                 "Browse .torrent",
                                 Some(btn_w),
-                                34.0,
+                                36.0,
                             )
                             .clicked()
                                 && let Some(path) = rfd::FileDialog::new()
@@ -1182,7 +1214,7 @@ impl TelekinesisApp {
                                 Some(icons::MAGNIFYING_GLASS),
                                 "Scan Existing Folder",
                                 Some(btn_w),
-                                34.0,
+                                36.0,
                             )
                             .clicked()
                                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -1406,7 +1438,7 @@ impl TelekinesisApp {
 
     fn render_downloads_view(&mut self, root_ui: &mut Ui) {
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::CANVAS_BG).inner_margin(Margin::same(20)))
+            .frame(Frame::NONE.inner_margin(Margin::same(24)))
             .show_inside(root_ui, |ui| {
                 let total_w = ui.available_width();
                 let left_w = (total_w * 0.65 - 8.0).max(360.0);
@@ -1853,7 +1885,7 @@ impl TelekinesisApp {
     /// Longshot v1.3.1 Storage Visual Breakdown (6 category cards, proportional bar, 65/35 detail split).
     fn render_storage_view(&mut self, root_ui: &mut Ui) {
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::CANVAS_BG).inner_margin(Margin::same(22)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 18)))
             .show_inside(root_ui, |ui| {
                 let total_managed = self.prefix_stats.installed_games_bytes
                     + self.prefix_stats.staging_bytes
@@ -1876,25 +1908,28 @@ impl TelekinesisApp {
 
                 // 1. Top Header Row
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Storage")
-                            .size(22.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format_bytes(total_managed))
-                            .size(16.0)
-                            .color(theme::TEXT_MUTED),
-                    );
+                    ui.with_layout(Layout::left_to_right(Align::BOTTOM), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new("Storage")
+                                .size(22.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format_bytes(total_managed))
+                                .size(13.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (ref_rect, ref_resp) =
-                            ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                            ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                         ui.painter().circle_filled(
                             ref_rect.center(),
-                            15.0,
+                            14.0,
                             if ref_resp.hovered() {
                                 theme::CONTROL_HOVER
                             } else {
@@ -1921,9 +1956,9 @@ impl TelekinesisApp {
                     });
                 });
 
-                ui.add_space(16.0);
+                ui.add_space(18.0);
 
-                // 2. 6 Interactive Category Cards (10px gap)
+                // 2. 6 Interactive Category Cards (10px gap, 74px height, 12px radius, 14px padding)
                 let cat_data: [(StorageCategory, u64, Color32); 6] = [
                     (
                         StorageCategory::InstalledGames,
@@ -1964,11 +1999,11 @@ impl TelekinesisApp {
                     for (cat, bytes, accent) in cat_data {
                         let selected = self.storage_cat == cat;
                         let (rect, resp) =
-                            ui.allocate_exact_size(vec2(tile_w, 68.0), Sense::click());
+                            ui.allocate_exact_size(vec2(tile_w, 74.0), Sense::click());
                         let p = ui.painter();
                         p.rect_filled(
                             rect,
-                            theme::RADIUS_INSET,
+                            theme::RADIUS_CARD,
                             if resp.hovered() && !selected {
                                 theme::CONTROL_BG
                             } else {
@@ -1977,7 +2012,7 @@ impl TelekinesisApp {
                         );
                         p.rect_stroke(
                             rect,
-                            theme::RADIUS_INSET,
+                            theme::RADIUS_CARD,
                             Stroke::new(
                                 if selected { 1.5_f32 } else { 1.0_f32 },
                                 if selected { accent } else { theme::BORDER },
@@ -1985,23 +2020,23 @@ impl TelekinesisApp {
                             StrokeKind::Inside,
                         );
                         p.text(
-                            pos2(rect.min.x + 14.0, rect.min.y + 16.0),
+                            pos2(rect.min.x + 14.0, rect.min.y + 14.0),
                             Align2::LEFT_TOP,
                             cat.label(),
                             FontId::proportional(11.5),
                             theme::TEXT_BODY,
                         );
                         p.text(
-                            pos2(rect.min.x + 14.0, rect.min.y + 34.0),
+                            pos2(rect.min.x + 14.0, rect.min.y + 32.0),
                             Align2::LEFT_TOP,
                             format_bytes(bytes),
                             FontId::proportional(14.0),
                             theme::TEXT_PRIMARY,
                         );
-                        // 3px colored bottom bar
+                        // 3px rounded pill inset 14px from L/R edges and 6px above bottom border
                         let bar = Rect::from_min_max(
-                            pos2(rect.min.x + 12.0, rect.max.y - 6.0),
-                            pos2(rect.max.x - 12.0, rect.max.y - 3.0),
+                            pos2(rect.min.x + 14.0, rect.max.y - 9.0),
+                            pos2(rect.max.x - 14.0, rect.max.y - 6.0),
                         );
                         p.rect_filled(bar, CornerRadius::same(2), accent);
 
@@ -2011,36 +2046,52 @@ impl TelekinesisApp {
                     }
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(18.0);
 
-                // 3. Proportional Segmented Storage Bar (32px height, 8px radius)
+                // 3. Proportional Segmented Storage Bar (28px height, 8px radius)
                 let (bar_rect, _) =
-                    ui.allocate_exact_size(vec2(avail_w, 32.0), Sense::hover());
+                    ui.allocate_exact_size(vec2(avail_w, 28.0), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(bar_rect, theme::RADIUS_CONTROL, theme::INSET_BG);
-
-                let denom = (total_managed as f32).max(1.0);
-                let mut cursor_x = bar_rect.min.x;
                 let non_zero_total: u64 = cat_data.iter().map(|(_, b, _)| *b).sum();
-                let tail_w = if non_zero_total == 0 {
-                    bar_rect.width()
-                } else {
-                    (bar_rect.width() * 0.08).max(24.0)
-                };
-                let usable_w = (bar_rect.width() - tail_w).max(0.0);
 
-                if non_zero_total > 0 {
+                if non_zero_total == 0 {
+                    p.rect_filled(
+                        bar_rect,
+                        theme::RADIUS_CONTROL,
+                        Color32::from_rgb(0x1f, 0x20, 0x24),
+                    );
+                    p.rect_stroke(
+                        bar_rect,
+                        theme::RADIUS_CONTROL,
+                        Stroke::new(1.0_f32, theme::BORDER),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        bar_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "No managed files on disk yet",
+                        FontId::proportional(11.5),
+                        Color32::from_rgb(0x7c, 0x7f, 0x88),
+                    );
+                } else {
+                    p.rect_filled(bar_rect, theme::RADIUS_CONTROL, theme::INSET_BG);
+                    let denom = (total_managed as f32).max(1.0);
+                    let mut cursor_x = bar_rect.min.x;
+                    let tail_w = (bar_rect.width() * 0.08).max(24.0);
+                    let usable_w = (bar_rect.width() - tail_w).max(0.0);
+
                     for (cat, bytes, accent) in cat_data {
                         if bytes == 0 {
                             continue;
                         }
                         let seg_w = ((bytes as f32 / denom) * usable_w).max(8.0);
-                        let seg_rect = Rect::from_min_size(
+                        let seg_end = (cursor_x + seg_w).min(bar_rect.max.x);
+                        let seg_rect = Rect::from_min_max(
                             pos2(cursor_x, bar_rect.min.y),
-                            vec2(seg_w.min(bar_rect.max.x - cursor_x), bar_rect.height()),
+                            pos2(seg_end, bar_rect.max.y),
                         );
                         p.rect_filled(seg_rect, CornerRadius::same(2), accent);
-                        if seg_w >= 86.0 {
+                        if seg_rect.width() >= 86.0 {
                             p.text(
                                 seg_rect.center(),
                                 Align2::CENTER_CENTER,
@@ -2049,18 +2100,18 @@ impl TelekinesisApp {
                                 theme::CANVAS_BG,
                             );
                         }
-                        cursor_x += seg_w;
+                        cursor_x = seg_end + 2.0;
+                    }
+                    if cursor_x < bar_rect.max.x {
+                        let tail_rect = Rect::from_min_max(
+                            pos2(cursor_x, bar_rect.min.y),
+                            pos2(bar_rect.max.x, bar_rect.max.y),
+                        );
+                        p.rect_filled(tail_rect, CornerRadius::same(4), theme::TAIL_SEGMENT);
                     }
                 }
-                if cursor_x < bar_rect.max.x {
-                    let tail_rect = Rect::from_min_max(
-                        pos2(cursor_x, bar_rect.min.y),
-                        pos2(bar_rect.max.x, bar_rect.max.y),
-                    );
-                    p.rect_filled(tail_rect, CornerRadius::same(4), theme::TAIL_SEGMENT);
-                }
 
-                ui.add_space(16.0);
+                ui.add_space(18.0);
 
                 // 4. Two-Column Detail Split (65% Left / 35% Right)
                 let left_w = (avail_w * 0.65 - 8.0).max(360.0);
@@ -2083,7 +2134,7 @@ impl TelekinesisApp {
                             ui.vertical(|ui| {
                                 let inner_w = (left_w - 40.0).max(260.0);
                                 ui.set_width(inner_w);
-                                ui.set_min_height(320.0);
+                                ui.set_min_height(240.0);
 
                                 // Header: colored dot + title (16px Bold) + size (14px muted) + Remove all pill
                                 ui.horizontal(|ui| {
@@ -2198,10 +2249,10 @@ impl TelekinesisApp {
                                 .fill(theme::CARD_BG)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                 .corner_radius(theme::RADIUS_CARD)
-                                .inner_margin(Margin::same(20))
+                                .inner_margin(Margin::same(18))
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
-                                        let inner_w = (right_w - 40.0).max(200.0);
+                                        let inner_w = (right_w - 36.0).max(200.0);
                                         ui.set_width(inner_w);
                                         ui.label(
                                             RichText::new("Where it goes")
@@ -2224,46 +2275,62 @@ impl TelekinesisApp {
                                                     .size(12.0)
                                                     .color(theme::TEXT_MUTED),
                                             );
-                                            Frame::new()
-                                                .fill(theme::INSET_BG)
-                                                .corner_radius(theme::RADIUS_INSET)
-                                                .inner_margin(Margin::same(12))
-                                                .show(ui, |ui| {
-                                                    ui.set_width((inner_w - 24.0).max(160.0));
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(
-                                                                path.to_string_lossy().as_ref(),
-                                                            )
-                                                            .size(11.5)
-                                                            .color(theme::TEXT_BODY),
-                                                        );
-                                                        ui.with_layout(
-                                                            Layout::right_to_left(Align::Center),
-                                                            |ui| {
-                                                                if widgets::icon_button(
-                                                                    ui,
-                                                                    vec2(24.0, 24.0),
-                                                                    false,
-                                                                    "Open Folder",
-                                                                    icons::FOLDER_OPEN,
-                                                                )
-                                                                .clicked()
-                                                                {
-                                                                    let _ = std::process::Command::new(
-                                                                        if cfg!(target_os = "windows") {
-                                                                            "explorer"
-                                                                        } else {
-                                                                            "xdg-open"
-                                                                        },
-                                                                    )
-                                                                    .arg(&path)
-                                                                    .spawn();
-                                                                }
-                                                            },
-                                                        );
-                                                    });
-                                                });
+                                            ui.add_space(4.0);
+                                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                                                vec2(inner_w, 36.0),
+                                                Sense::click(),
+                                            );
+                                            let p = ui.painter();
+                                            p.rect_filled(
+                                                row_rect,
+                                                theme::RADIUS_CONTROL,
+                                                if row_resp.hovered() {
+                                                    theme::CONTROL_BG
+                                                } else {
+                                                    theme::INSET_BG
+                                                },
+                                            );
+                                            let text_max_w = (inner_w - 44.0).max(80.0);
+                                            let galley = p.layout(
+                                                path.to_string_lossy().to_string(),
+                                                FontId::proportional(11.5),
+                                                theme::TEXT_BODY,
+                                                text_max_w,
+                                            );
+                                            let text_pos = pos2(
+                                                row_rect.min.x + 12.0,
+                                                row_rect.center().y - galley.size().y * 0.5,
+                                            );
+                                            p.with_clip_rect(Rect::from_min_max(
+                                                pos2(row_rect.min.x + 12.0, row_rect.min.y),
+                                                pos2(row_rect.max.x - 32.0, row_rect.max.y),
+                                            ))
+                                            .galley(text_pos, galley, theme::TEXT_BODY);
+
+                                            let icon_center =
+                                                pos2(row_rect.max.x - 19.5, row_rect.center().y);
+                                            icons::paint_glyph(
+                                                p,
+                                                icon_center,
+                                                icons::FOLDER_OPEN,
+                                                15.0,
+                                                if row_resp.hovered() {
+                                                    theme::TEXT_PRIMARY
+                                                } else {
+                                                    theme::TEXT_MUTED
+                                                },
+                                            );
+                                            if row_resp.on_hover_text("Open Folder").clicked() {
+                                                let _ = std::process::Command::new(
+                                                    if cfg!(target_os = "windows") {
+                                                        "explorer"
+                                                    } else {
+                                                        "xdg-open"
+                                                    },
+                                                )
+                                                .arg(&path)
+                                                .spawn();
+                                            }
                                             ui.add_space(8.0);
                                         }
                                     });
@@ -2276,10 +2343,10 @@ impl TelekinesisApp {
                                 .fill(theme::CARD_BG)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                 .corner_radius(theme::RADIUS_CARD)
-                                .inner_margin(Margin::same(20))
+                                .inner_margin(Margin::same(18))
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
-                                        let inner_w = (right_w - 40.0).max(200.0);
+                                        let inner_w = (right_w - 36.0).max(200.0);
                                         ui.set_width(inner_w);
                                         ui.label(
                                             RichText::new("Clean up Telekinesis data")
@@ -3150,26 +3217,34 @@ impl eframe::App for TelekinesisApp {
         let ctx = ui.ctx().clone();
         self.drain_events();
 
-        let win_rect = ui.max_rect();
         let rad = CornerRadius::same(theme::WINDOW_RADIUS);
-        ui.painter().rect_filled(win_rect, rad, theme::CANVAS_BG);
-        paint_canvas_gradient(ui.painter(), win_rect.shrink(6.0));
-        ui.painter().rect_stroke(
-            win_rect,
-            rad,
-            Stroke::new(1.0_f32, theme::BORDER),
-            StrokeKind::Inside,
-        );
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show_inside(ui, |root_ui| {
+                let win_rect = root_ui.max_rect();
+                paint_canvas_gradient(root_ui.painter(), win_rect, f32::from(theme::WINDOW_RADIUS));
 
-        self.render_top_chrome(&ctx, ui);
-        self.render_right_dock(&ctx, ui);
+                self.render_top_chrome(&ctx, root_ui);
+                self.render_right_dock(&ctx, root_ui);
 
-        match self.nav.current() {
-            NavRoute::Library => self.render_library_view(&ctx, ui),
-            NavRoute::Downloads => self.render_downloads_view(ui),
-            NavRoute::RunnersAndPrefixes => self.render_storage_view(ui),
-            NavRoute::Settings => self.render_settings_view(ui),
-        }
+                match self.nav.current() {
+                    NavRoute::Library => self.render_library_view(&ctx, root_ui),
+                    NavRoute::Downloads => self.render_downloads_view(root_ui),
+                    NavRoute::RunnersAndPrefixes => self.render_storage_view(root_ui),
+                    NavRoute::Settings => self.render_settings_view(root_ui),
+                }
+
+                let border_painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("window_border"),
+                ));
+                border_painter.rect_stroke(
+                    win_rect,
+                    rad,
+                    Stroke::new(1.0_f32, theme::BORDER),
+                    StrokeKind::Inside,
+                );
+            });
 
         self.render_preflight_modal(&ctx);
         self.render_deps_modal(&ctx);
@@ -3253,17 +3328,78 @@ fn push_sample(buf: &mut VecDeque<f32>, val: f32) {
     buf.push_back(val);
 }
 
-fn paint_canvas_gradient(p: &egui::Painter, rect: Rect) {
+fn paint_canvas_gradient(p: &egui::Painter, rect: Rect, radius: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let lerp_color = |u: f32, v: f32| -> Color32 {
+        let lerp_ch =
+            |a: u8, b: u8, t: f32| -> f32 { f32::from(a) + (f32::from(b) - f32::from(a)) * t };
+        let sample = |tl: u8, tr: u8, bl: u8, br: u8| -> u8 {
+            let top = lerp_ch(tl, tr, u);
+            let bot = lerp_ch(bl, br, u);
+            (top + (bot - top) * v).round().clamp(0.0, 255.0) as u8
+        };
+        let tl = theme::GRADIENT_TOP_LEFT;
+        let mid = theme::GRADIENT_MID;
+        let br = theme::CANVAS_BG;
+        Color32::from_rgb(
+            sample(tl.r(), mid.r(), mid.r(), br.r()),
+            sample(tl.g(), mid.g(), mid.g(), br.g()),
+            sample(tl.b(), mid.b(), mid.b(), br.b()),
+        )
+    };
+
     let mut mesh = egui::Mesh::default();
-    let idx = mesh.vertices.len() as u32;
-    let c_tl = theme::GRADIENT_TOP_LEFT;
-    let c_mid = theme::GRADIENT_MID;
-    let c_br = theme::CANVAS_BG;
-    mesh.colored_vertex(rect.left_top(), c_tl);
-    mesh.colored_vertex(rect.right_top(), c_mid);
-    mesh.colored_vertex(rect.right_bottom(), c_br);
-    mesh.colored_vertex(rect.left_bottom(), c_mid);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
+    let center = rect.center();
+    mesh.colored_vertex(center, lerp_color(0.5, 0.5));
+
+    let corners = [
+        (
+            pos2(rect.max.x - r, rect.min.y + r),
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+        ),
+        (
+            pos2(rect.max.x - r, rect.max.y - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            pos2(rect.min.x + r, rect.max.y - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.min.x + r, rect.min.y + r),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+    ];
+
+    let steps = 8usize;
+    let mut ring_start = None;
+    for (c, a0, a1) in corners {
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let ang = a0 + (a1 - a0) * t;
+            let pt = pos2(c.x + r * ang.cos(), c.y + r * ang.sin());
+            let u = ((pt.x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
+            let v = ((pt.y - rect.min.y) / rect.height()).clamp(0.0, 1.0);
+            let idx = mesh.vertices.len() as u32;
+            mesh.colored_vertex(pt, lerp_color(u, v));
+            if ring_start.is_none() {
+                ring_start = Some(idx);
+            }
+        }
+    }
+
+    let first = ring_start.unwrap_or(1);
+    let last = (mesh.vertices.len() as u32) - 1;
+    for i in first..last {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    mesh.add_triangle(0, last, first);
     p.add(egui::Shape::mesh(mesh));
 }
