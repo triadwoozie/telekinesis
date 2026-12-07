@@ -147,7 +147,11 @@ fn all_candidate_lutris_locations() -> Vec<LutrisLocations> {
 pub fn discover_lutris_locations() -> Vec<LutrisLocations> {
     all_candidate_lutris_locations()
         .into_iter()
-        .filter(|loc| loc.data_dir.join("pga.db").exists() || loc.config_dir.join("games").exists())
+        .filter(|loc| {
+            loc.data_dir.join("pga.db").exists()
+                || loc.data_dir.join("games").exists()
+                || loc.config_dir.join("games").exists()
+        })
         .collect()
 }
 
@@ -168,8 +172,12 @@ pub fn discover_all_lutris_with_report(existing_games: &[GameEntry]) -> LutrisDi
 
     for loc in &candidates {
         report.checked_paths.push(loc.data_dir.join("pga.db"));
+        report.checked_paths.push(loc.data_dir.join("games"));
         report.checked_paths.push(loc.config_dir.join("games"));
-        if !loc.data_dir.join("pga.db").exists() && !loc.config_dir.join("games").exists() {
+        if !loc.data_dir.join("pga.db").exists()
+            && !loc.data_dir.join("games").exists()
+            && !loc.config_dir.join("games").exists()
+        {
             continue;
         }
         match discover_lutris_in(&loc.data_dir, &loc.config_dir, existing_games) {
@@ -201,12 +209,12 @@ pub fn discover_lutris_in(
     existing_games: &[GameEntry],
 ) -> Result<Vec<LutrisDiscoveredGame>, CoreError> {
     let db_path = data_dir.join("pga.db");
-    let games_yaml_dir = config_dir.join("games");
-    if !db_path.exists() && !games_yaml_dir.exists() {
+    let yaml_dirs = games_yaml_dirs(data_dir, config_dir);
+    if !db_path.exists() && yaml_dirs.iter().all(|d| !d.exists()) {
         return Ok(Vec::new());
     }
 
-    let global_sys = load_system_yaml(&config_dir.join("system.yml"));
+    let global_sys = load_first_system_yaml(config_dir, data_dir);
     let existing_slugs: HashSet<&str> = existing_games
         .iter()
         .filter_map(|g| g.lutris_slug.as_deref())
@@ -275,10 +283,9 @@ pub fn discover_lutris_in(
                 continue;
             }
 
-            let yaml_path = configpath
+            let game_cfg = configpath
                 .as_deref()
-                .map(|cp| games_yaml_dir.join(format!("{cp}.yml")));
-            let game_cfg = yaml_path.as_deref().and_then(load_game_yaml);
+                .and_then(|cp| find_game_yaml(&yaml_dirs, cp));
 
             let exe_str = game_cfg
                 .as_ref()
@@ -336,59 +343,62 @@ pub fn discover_lutris_in(
         }
     }
 
-    // Also scan games/*.yml directly to pick up games whose YAML exists without pga.db installed=1
-    if let Ok(entries) = std::fs::read_dir(&games_yaml_dir) {
-        let mut yaml_files: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yml"))
-            .collect();
-        yaml_files.sort();
+    // Also scan games/*.yml directly across data_dir/games and config_dir/games
+    for games_yaml_dir in &yaml_dirs {
+        if let Ok(entries) = std::fs::read_dir(games_yaml_dir) {
+            let mut yaml_files: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yml"))
+                .collect();
+            yaml_files.sort();
 
-        for path in yaml_files {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if seen_configpaths.contains(stem) {
-                continue;
+            for path in yaml_files {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if seen_configpaths.contains(stem) {
+                    continue;
+                }
+                let Some(cfg) = load_game_yaml(&path) else {
+                    continue;
+                };
+                let Some(exe_str) = cfg.game.exe.clone().filter(|s| !s.trim().is_empty()) else {
+                    continue;
+                };
+                let slug = cfg
+                    .slug
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| strip_lutris_config_suffix(stem));
+                if !seen_slugs.insert(slug.clone()) {
+                    continue;
+                }
+                seen_configpaths.insert(stem.to_string());
+
+                let name = cfg
+                    .name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| title_case_slug(&slug));
+                let exe_path = PathBuf::from(&exe_str);
+                let platform =
+                    classify_lutris_platform(cfg.runner.as_deref(), Some(&cfg), &exe_path);
+
+                discovered.push(build_discovered_game(
+                    slug,
+                    name,
+                    platform,
+                    exe_path,
+                    None,
+                    cfg,
+                    &global_sys,
+                    data_dir,
+                    None,
+                    None,
+                    &existing_slugs,
+                    &existing_exes,
+                ));
             }
-            let Some(cfg) = load_game_yaml(&path) else {
-                continue;
-            };
-            let Some(exe_str) = cfg.game.exe.clone().filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            let slug = cfg
-                .slug
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| strip_lutris_config_suffix(stem));
-            if !seen_slugs.insert(slug.clone()) {
-                continue;
-            }
-            seen_configpaths.insert(stem.to_string());
-
-            let name = cfg
-                .name
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| title_case_slug(&slug));
-            let exe_path = PathBuf::from(&exe_str);
-            let platform = classify_lutris_platform(cfg.runner.as_deref(), Some(&cfg), &exe_path);
-
-            discovered.push(build_discovered_game(
-                slug,
-                name,
-                platform,
-                exe_path,
-                None,
-                cfg,
-                &global_sys,
-                data_dir,
-                None,
-                None,
-                &existing_slugs,
-                &existing_exes,
-            ));
         }
     }
 
@@ -459,8 +469,8 @@ fn build_discovered_game(
 
     let gamescope_args = build_lutris_gamescope_args(&game_cfg.system, global_sys);
 
-    let cover_candidate = data_dir.join("coverart").join(format!("{slug}.jpg"));
-    let hero_candidate = data_dir.join("banners").join(format!("{slug}.jpg"));
+    let cover_path = find_lutris_art(&data_dir.join("coverart"), &slug);
+    let hero_path = find_lutris_art(&data_dir.join("banners"), &slug);
 
     let already_imported = existing_slugs.contains(slug.as_str())
         || existing_exes.contains(&canonical_or_raw(&exe_path));
@@ -487,10 +497,47 @@ fn build_discovered_game(
         ld_library_path: game_cfg.linux.ld_library_path,
         playtime_seconds,
         last_played_at: lastplayed,
-        cover_path: cover_candidate.exists().then_some(cover_candidate),
-        hero_path: hero_candidate.exists().then_some(hero_candidate),
+        cover_path,
+        hero_path,
         already_imported,
     }
+}
+
+fn games_yaml_dirs(data_dir: &Path, config_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.join("games")];
+    let cfg_games = config_dir.join("games");
+    if cfg_games != dirs[0] {
+        dirs.push(cfg_games);
+    }
+    dirs
+}
+
+fn find_game_yaml(yaml_dirs: &[PathBuf], configpath: &str) -> Option<LutrisYamlConfig> {
+    for dir in yaml_dirs {
+        let candidate = dir.join(format!("{configpath}.yml"));
+        if let Some(cfg) = load_game_yaml(&candidate) {
+            return Some(cfg);
+        }
+    }
+    None
+}
+
+fn load_first_system_yaml(config_dir: &Path, data_dir: &Path) -> LutrisSystemSection {
+    let cfg_sys = config_dir.join("system.yml");
+    if cfg_sys.exists() {
+        return load_system_yaml(&cfg_sys);
+    }
+    load_system_yaml(&data_dir.join("system.yml"))
+}
+
+fn find_lutris_art(dir: &Path, slug: &str) -> Option<PathBuf> {
+    for ext in ["jpg", "png", "jpeg", "webp"] {
+        let candidate = dir.join(format!("{slug}.{ext}"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> bool {
