@@ -35,13 +35,13 @@ pub struct TelekinesisApp {
     keep_base_template: bool,
     keep_previous_runner: bool,
 
-    settings: Settings,
+    pub(crate) settings: Settings,
     games: Vec<GameEntry>,
     jobs: Vec<InstallJob>,
     runners: Vec<RunnerEntry>,
     drives: Vec<DriveSpaceInfo>,
     running_ids: HashSet<String>,
-    prefix_stats: PrefixStats,
+    pub(crate) prefix_stats: PrefixStats,
 
     inspector_game_id: Option<String>,
     deps_cache: HashMap<String, Vec<PrefixDependency>>,
@@ -63,11 +63,12 @@ pub struct TelekinesisApp {
 
     cover_textures: HashMap<String, egui::TextureHandle>,
     hero_textures: HashMap<String, egui::TextureHandle>,
-    toast_text: Option<String>,
-    preferred_lang_buf: String,
+    pub(crate) toast_text: Option<String>,
+    pub(crate) preferred_lang_buf: String,
     default_install_buf: String,
     max_dl_mbps_buf: f32,
     max_ul_mbps_buf: f32,
+    pub(crate) settings_proton_cachyos: bool,
 
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
@@ -147,13 +148,14 @@ impl TelekinesisApp {
             default_install_buf,
             max_dl_mbps_buf: 0.0,
             max_ul_mbps_buf: 0.0,
+            settings_proton_cachyos: true,
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
         }
     }
 
-    fn send_cmd(&self, cmd: BackendCommand) {
+    pub(crate) fn send_cmd(&self, cmd: BackendCommand) {
         let _ = self.backend.cmd_tx.try_send(cmd);
     }
 
@@ -327,7 +329,6 @@ impl TelekinesisApp {
             .exact_size(58.0)
             .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 0)))
             .show_inside(root_ui, |ui| {
-                let bar_rect = ui.max_rect();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
 
@@ -414,15 +415,6 @@ impl TelekinesisApp {
                         }
                     });
                 });
-
-                // Subtle bottom divider inside the 58px header bar
-                ui.painter().line_segment(
-                    [
-                        pos2(bar_rect.min.x, bar_rect.max.y),
-                        pos2(bar_rect.max.x, bar_rect.max.y),
-                    ],
-                    Stroke::new(1.0_f32, theme::BORDER),
-                );
             });
     }
 
@@ -587,10 +579,10 @@ impl TelekinesisApp {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Runtime & FSR 4")
-                            .size(theme::FONT_SECTION)
+                        RichText::new("RUNTIME & FSR 4")
+                            .size(11.0)
                             .strong()
-                            .color(theme::TEXT_SECTION),
+                            .color(theme::TEXT_FAINT),
                     );
                     ui.add_space(6.0);
                     let mut changed = false;
@@ -655,10 +647,10 @@ impl TelekinesisApp {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Gamescope & MangoHud")
-                            .size(theme::FONT_SECTION)
+                        RichText::new("GAMESCOPE & MANGOHUD")
+                            .size(11.0)
                             .strong()
-                            .color(theme::TEXT_SECTION),
+                            .color(theme::TEXT_FAINT),
                     );
                     ui.add_space(4.0);
                     let mut changed = false;
@@ -1535,10 +1527,10 @@ impl TelekinesisApp {
                                 ui.set_width(inner_w);
                                 ScrollArea::vertical().id_salt("dl_right_col").show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Download speed")
-                                            .size(theme::FONT_SECTION)
+                                        RichText::new("DOWNLOAD SPEED")
+                                            .size(11.0)
                                             .strong()
-                                            .color(theme::TEXT_SECTION),
+                                            .color(theme::TEXT_FAINT),
                                     );
                                     ui.add_space(8.0);
 
@@ -2546,283 +2538,7 @@ impl TelekinesisApp {
     }
 
     fn render_settings_view(&mut self, root_ui: &mut Ui) {
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::symmetric(28, 22)),
-            )
-            .show_inside(root_ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.set_max_width(920.0);
-
-                    ui.label(
-                        RichText::new("Settings")
-                            .size(22.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Configure install directories, repack staging, unpacking limits, and torrent behavior.",
-                        )
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(16.0);
-
-                    // Card 1: Locations (Longshot-style 2-column path grid)
-                    Frame::new()
-                        .fill(theme::CARD_BG)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(theme::RADIUS_CARD)
-                        .inner_margin(Margin::same(20))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("LOCATIONS")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add_space(12.0);
-
-                                ui.columns(2, |cols| {
-                                    // Left column: WHERE GAMES GO
-                                    cols[0].vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("WHERE GAMES GO")
-                                                .size(11.0)
-                                                .strong()
-                                                .color(theme::TEXT_SECTION),
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            Frame::new()
-                                                .fill(theme::INSET_BG)
-                                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                .corner_radius(theme::RADIUS_CONTROL)
-                                                .inner_margin(Margin::symmetric(10, 6))
-                                                .show(ui, |ui| {
-                                                    ui.set_min_width(
-                                                        (ui.available_width() - 84.0).max(120.0),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(
-                                                                self.settings
-                                                                    .default_install_dir
-                                                                    .display()
-                                                                    .to_string(),
-                                                            )
-                                                            .size(theme::FONT_BODY)
-                                                            .color(theme::TEXT_PRIMARY),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                });
-                                            ui.add_space(6.0);
-                                            if widgets::secondary_button(
-                                                ui,
-                                                None,
-                                                "Change",
-                                                Some(76.0),
-                                                28.0,
-                                            )
-                                            .clicked()
-                                                && let Some(dir) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                            {
-                                                self.settings.default_install_dir = dir;
-                                            }
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Installed games and Proton prefixes are stored here.",
-                                            )
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-
-                                    // Right column: STAGING & CACHE
-                                    cols[1].vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("STAGING & CACHE")
-                                                .size(11.0)
-                                                .strong()
-                                                .color(theme::TEXT_SECTION),
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            Frame::new()
-                                                .fill(theme::INSET_BG)
-                                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                .corner_radius(theme::RADIUS_CONTROL)
-                                                .inner_margin(Margin::symmetric(10, 6))
-                                                .show(ui, |ui| {
-                                                    ui.set_min_width(
-                                                        (ui.available_width() - 84.0).max(120.0),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(
-                                                                self.settings
-                                                                    .default_staging_dir
-                                                                    .display()
-                                                                    .to_string(),
-                                                            )
-                                                            .size(theme::FONT_BODY)
-                                                            .color(theme::TEXT_PRIMARY),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                });
-                                            ui.add_space(6.0);
-                                            if widgets::secondary_button(
-                                                ui,
-                                                None,
-                                                "Change",
-                                                Some(76.0),
-                                                28.0,
-                                            )
-                                            .clicked()
-                                                && let Some(dir) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                            {
-                                                self.settings.default_staging_dir = dir;
-                                            }
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Temporary repack downloads and verification staging files.",
-                                            )
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                });
-                            });
-                        });
-
-                    ui.add_space(14.0);
-
-                    // Card 2: Unpacking & Torrent preferences
-                    Frame::new()
-                        .fill(theme::CARD_BG)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(theme::RADIUS_CARD)
-                        .inner_margin(Margin::same(20))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("UNPACKING & TORRENT")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add_space(12.0);
-
-                                ui.columns(2, |cols| {
-                                    cols[0].vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("PREFERRED REPACK LANGUAGES")
-                                                .size(11.0)
-                                                .strong()
-                                                .color(theme::TEXT_SECTION),
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut self.preferred_lang_buf)
-                                                .desired_width(f32::INFINITY)
-                                                .margin(egui::Margin::symmetric(10, 6)),
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Comma-separated selective download filter (e.g. english, japanese).",
-                                            )
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-
-                                    cols[1].vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("DEFAULT UNPACK RAM LIMIT")
-                                                .size(11.0)
-                                                .strong()
-                                                .color(theme::TEXT_SECTION),
-                                        );
-                                        ui.add_space(6.0);
-                                        egui::ComboBox::from_id_salt("settings_ram_cap")
-                                            .width(220.0)
-                                            .selected_text(self.settings.ram_cap_mode.label())
-                                            .show_ui(ui, |ui| {
-                                                for m in [
-                                                    RamCapMode::Auto,
-                                                    RamCapMode::Limit2Gb,
-                                                    RamCapMode::Limit4Gb,
-                                                    RamCapMode::Uncapped,
-                                                ] {
-                                                    ui.selectable_value(
-                                                        &mut self.settings.ram_cap_mode,
-                                                        m,
-                                                        m.label(),
-                                                    );
-                                                }
-                                            });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Caps FitGirl unpacker memory usage to prevent out-of-memory errors.",
-                                            )
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                });
-
-                                ui.add_space(16.0);
-                                widgets::toggle_switch(
-                                    ui,
-                                    &mut self.settings.opt_in_seeding,
-                                    "Enable Opt-In Seeding by Default (OFF recommended)",
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(
-                                        "When disabled, torrents stop automatically once download completes.",
-                                    )
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_MUTED),
-                                );
-                            });
-                        });
-
-                    ui.add_space(16.0);
-                    if widgets::primary_button(
-                        ui,
-                        Some(icons::CHECK),
-                        "Save Settings",
-                        None,
-                        32.0,
-                    )
-                    .clicked()
-                    {
-                        self.settings.preferred_languages = self
-                            .preferred_lang_buf
-                            .split(',')
-                            .map(|s| s.trim().to_ascii_lowercase())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
-                    }
-                });
-            });
+        crate::views::settings::render(self, root_ui);
     }
 
     fn render_preflight_modal(&mut self, ctx: &egui::Context) {
@@ -2945,7 +2661,7 @@ impl TelekinesisApp {
                             RichText::new(modal.staging_dir.to_string_lossy().as_ref())
                                 .color(theme::TEXT_MUTED),
                         );
-                        if ui.button("Change").clicked()
+                        if widgets::secondary_button(ui, None, "Change", Some(76.0), 28.0).clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
                         {
                             modal.staging_dir = dir;
@@ -2957,7 +2673,7 @@ impl TelekinesisApp {
                             RichText::new(modal.install_dir.to_string_lossy().as_ref())
                                 .color(theme::TEXT_MUTED),
                         );
-                        if ui.button("Change").clicked()
+                        if widgets::secondary_button(ui, None, "Change", Some(76.0), 28.0).clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
                         {
                             modal.install_dir = dir;
@@ -3213,6 +2929,10 @@ impl TelekinesisApp {
 }
 
 impl eframe::App for TelekinesisApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_events();

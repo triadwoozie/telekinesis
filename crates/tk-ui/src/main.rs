@@ -5,6 +5,7 @@ mod backend;
 mod icons;
 mod theme;
 mod view_model;
+mod views;
 mod widgets;
 
 use app::TelekinesisApp;
