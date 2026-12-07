@@ -8,6 +8,10 @@ use std::sync::Arc;
 use thiserror::Error;
 use tk_core::classifier::{ClassifiedTorrentFile, classify_torrent_file};
 use tk_core::paths::validate_relative_path;
+use tk_core::repack_verify::{
+    RepackOriginMetadata, RepackVerificationReport, parse_magnet_origin_metadata,
+    parse_torrent_bencode_metadata, verify_repack_metadata,
+};
 
 #[derive(Debug, Error)]
 pub enum TorrentError {
@@ -26,6 +30,7 @@ pub struct ResolvedTorrent {
     pub title: String,
     pub info_hash: String,
     pub files: Vec<ClassifiedTorrentFile>,
+    pub verification: RepackVerificationReport,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -102,10 +107,38 @@ impl TorrentEngine {
             ));
         }
 
+        let mut origin_meta = if source_uri.starts_with("magnet:") {
+            parse_magnet_origin_metadata(source_uri)
+        } else if !source_uri.starts_with("http://") && !source_uri.starts_with("https://") {
+            std::fs::read(source_uri)
+                .map(|bytes| parse_torrent_bencode_metadata(&bytes))
+                .unwrap_or_default()
+        } else {
+            RepackOriginMetadata::default()
+        };
+        let torrent_bytes = list.torrent_bytes.as_ref();
+        if !torrent_bytes.is_empty() {
+            let bencode_meta = parse_torrent_bencode_metadata(torrent_bytes);
+            if origin_meta.comment.is_none() {
+                origin_meta.comment = bencode_meta.comment;
+            }
+            if origin_meta.created_by.is_none() {
+                origin_meta.created_by = bencode_meta.created_by;
+            }
+            if origin_meta.source.is_none() {
+                origin_meta.source = bencode_meta.source;
+            }
+            origin_meta.trackers.extend(bencode_meta.trackers);
+            origin_meta.webseeds.extend(bencode_meta.webseeds);
+        }
+        let file_refs: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        let verification = verify_repack_metadata(&origin_meta, &file_refs);
+
         Ok(ResolvedTorrent {
             title,
             info_hash: list.info_hash.as_string(),
             files,
+            verification,
         })
     }
 
@@ -178,11 +211,62 @@ impl TorrentEngine {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostDownloadAction {
+    StopAtComplete,
+    ContinueSeeding,
+}
+
+/// Active peer upload remains enabled while downloading (`None` before completion)
+/// so tit-for-tat piece exchange is never throttled. Once `finished == true`,
+/// upload stops unless `seed_after_install` or `job_seed_override` enables it.
+pub fn post_download_action(
+    finished: bool,
+    seed_after_install: bool,
+    job_seed_override: Option<bool>,
+) -> Option<PostDownloadAction> {
+    if !finished {
+        return None;
+    }
+    if job_seed_override.unwrap_or(seed_after_install) {
+        Some(PostDownloadAction::ContinueSeeding)
+    } else {
+        Some(PostDownloadAction::StopAtComplete)
+    }
+}
+
 fn build_limits(max_download_kbps: u64, max_upload_kbps: u64) -> LimitsConfig {
     let dl = NonZeroU32::new((max_download_kbps.saturating_mul(1024)).min(u32::MAX as u64) as u32);
     let ul = NonZeroU32::new((max_upload_kbps.saturating_mul(1024)).min(u32::MAX as u64) as u32);
     LimitsConfig {
         download_bps: dl,
         upload_bps: ul,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_upload_stays_enabled_during_download_and_stops_at_100_when_seed_off() {
+        assert_eq!(post_download_action(false, false, None), None);
+        assert_eq!(post_download_action(false, true, None), None);
+        assert_eq!(
+            post_download_action(true, false, None),
+            Some(PostDownloadAction::StopAtComplete)
+        );
+        assert_eq!(
+            post_download_action(true, true, None),
+            Some(PostDownloadAction::ContinueSeeding)
+        );
+        assert_eq!(
+            post_download_action(true, false, Some(true)),
+            Some(PostDownloadAction::ContinueSeeding)
+        );
+        assert_eq!(
+            post_download_action(true, true, Some(false)),
+            Some(PostDownloadAction::StopAtComplete)
+        );
     }
 }

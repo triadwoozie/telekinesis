@@ -182,6 +182,7 @@ pub struct PreFlightState {
     pub add_defender_exclusions: bool,
     pub ram_cap_mode: RamCapMode,
     pub filter_files_open: bool,
+    pub unverified_acknowledged: bool,
 }
 
 impl PreFlightState {
@@ -199,6 +200,7 @@ impl PreFlightState {
             add_defender_exclusions: cfg!(target_os = "windows"),
             ram_cap_mode: decision.mode,
             filter_files_open: false,
+            unverified_acknowledged: false,
         }
     }
 }

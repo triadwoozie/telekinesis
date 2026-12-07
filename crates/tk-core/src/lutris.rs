@@ -1,6 +1,6 @@
 use crate::error::CoreError;
 use crate::models::{Fsr4Mode, GameEntry, GamePlatform};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,8 +36,21 @@ pub struct LutrisDiscoveredGame {
     pub already_imported: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LutrisDiscoveryReport {
+    pub games: Vec<LutrisDiscoveredGame>,
+    pub checked_paths: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct LutrisYamlConfig {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    runner: Option<String>,
     #[serde(default)]
     game: LutrisGameSection,
     #[serde(default)]
@@ -88,24 +101,53 @@ pub struct LutrisLocations {
     pub config_dir: PathBuf,
 }
 
+fn all_candidate_lutris_locations() -> Vec<LutrisLocations> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg_data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join("lutris"));
+    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join("lutris"));
+
+    let default_data = home.as_ref().map(|h| h.join(".local/share/lutris"));
+    let default_config = home.as_ref().map(|h| h.join(".config/lutris"));
+
+    let mut raw_candidates = Vec::new();
+    if let (Some(d), Some(c)) = (
+        xdg_data.clone().or_else(|| default_data.clone()),
+        xdg_config.clone().or_else(|| default_config.clone()),
+    ) {
+        raw_candidates.push(LutrisLocations {
+            data_dir: d,
+            config_dir: c,
+        });
+    }
+    if let (Some(d), Some(c)) = (default_data, default_config) {
+        raw_candidates.push(LutrisLocations {
+            data_dir: d,
+            config_dir: c,
+        });
+    }
+    if let Some(h) = home {
+        raw_candidates.push(LutrisLocations {
+            data_dir: h.join(".var/app/net.lutris.Lutris/data/lutris"),
+            config_dir: h.join(".var/app/net.lutris.Lutris/config/lutris"),
+        });
+    }
+
+    let mut seen = HashSet::new();
+    raw_candidates
+        .into_iter()
+        .filter(|loc| seen.insert((loc.data_dir.clone(), loc.config_dir.clone())))
+        .collect()
+}
+
 /// Discovers standard native and Flatpak Lutris directories on Linux.
 pub fn discover_lutris_locations() -> Vec<LutrisLocations> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let candidates = [
-        LutrisLocations {
-            data_dir: home.join(".local/share/lutris"),
-            config_dir: home.join(".config/lutris"),
-        },
-        LutrisLocations {
-            data_dir: home.join(".var/app/net.lutris.Lutris/data/lutris"),
-            config_dir: home.join(".var/app/net.lutris.Lutris/config/lutris"),
-        },
-    ];
-    candidates
+    all_candidate_lutris_locations()
         .into_iter()
-        .filter(|loc| loc.data_dir.join("pga.db").exists())
+        .filter(|loc| loc.data_dir.join("pga.db").exists() || loc.config_dir.join("games").exists())
         .collect()
 }
 
@@ -113,12 +155,42 @@ pub fn discover_lutris_locations() -> Vec<LutrisLocations> {
 pub fn discover_all_lutris_games(
     existing_games: &[GameEntry],
 ) -> Result<Vec<LutrisDiscoveredGame>, CoreError> {
-    let mut out = Vec::new();
-    for loc in discover_lutris_locations() {
-        let mut found = discover_lutris_in(&loc.data_dir, &loc.config_dir, existing_games)?;
-        out.append(&mut found);
+    let report = discover_all_lutris_with_report(existing_games);
+    Ok(report.games)
+}
+
+/// Discovers Lutris games across all standard and Flatpak Lutris installations,
+/// returning checked paths and any parse/open errors for diagnostic display.
+pub fn discover_all_lutris_with_report(existing_games: &[GameEntry]) -> LutrisDiscoveryReport {
+    let candidates = all_candidate_lutris_locations();
+    let mut report = LutrisDiscoveryReport::default();
+    let mut seen_slugs = HashSet::new();
+
+    for loc in &candidates {
+        report.checked_paths.push(loc.data_dir.join("pga.db"));
+        report.checked_paths.push(loc.config_dir.join("games"));
+        if !loc.data_dir.join("pga.db").exists() && !loc.config_dir.join("games").exists() {
+            continue;
+        }
+        match discover_lutris_in(&loc.data_dir, &loc.config_dir, existing_games) {
+            Ok(found) => {
+                for game in found {
+                    if seen_slugs.insert(game.slug.clone()) {
+                        report.games.push(game);
+                    }
+                }
+            }
+            Err(e) => {
+                report.errors.push(format!(
+                    "{} / {}: {e}",
+                    loc.data_dir.display(),
+                    loc.config_dir.display()
+                ));
+            }
+        }
     }
-    Ok(out)
+
+    report
 }
 
 /// Parses `pga.db`, `games/*.yml`, and `system.yml` from explicit Lutris data/config directories.
@@ -129,18 +201,12 @@ pub fn discover_lutris_in(
     existing_games: &[GameEntry],
 ) -> Result<Vec<LutrisDiscoveredGame>, CoreError> {
     let db_path = data_dir.join("pga.db");
-    if !db_path.exists() {
+    let games_yaml_dir = config_dir.join("games");
+    if !db_path.exists() && !games_yaml_dir.exists() {
         return Ok(Vec::new());
     }
 
     let global_sys = load_system_yaml(&config_dir.join("system.yml"));
-    let conn = Connection::open(&db_path)?;
-
-    let mut stmt = conn.prepare(
-        "SELECT name, slug, runner, executable, directory, configpath, playtime, lastplayed, installed \
-         FROM games WHERE runner IN ('wine', 'linux') AND COALESCE(installed, 1) = 1",
-    )?;
-
     let existing_slugs: HashSet<&str> = existing_games
         .iter()
         .filter_map(|g| g.lutris_slug.as_deref())
@@ -150,122 +216,347 @@ pub fn discover_lutris_in(
         .map(|g| canonical_or_raw(&g.exe_path))
         .collect();
 
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, Option<f64>>(6)?,
-            row.get::<_, Option<i64>>(7)?,
-        ))
-    })?;
-
     let mut discovered = Vec::new();
-    for row in rows {
-        let (name, slug, runner, db_exe, db_dir, configpath, playtime_hrs, lastplayed) = row?;
-        let platform = if runner == "linux" {
-            GamePlatform::LinuxNative
+    let mut seen_slugs: HashSet<String> = HashSet::new();
+    let mut seen_configpaths: HashSet<String> = HashSet::new();
+
+    if db_path.exists() {
+        let conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+
+        let has_hidden = table_has_column(&conn, "games", "hidden");
+        let query = if has_hidden {
+            "SELECT id, name, slug, runner, executable, directory, configpath, installed, playtime, lastplayed, hidden FROM games"
         } else {
-            GamePlatform::WindowsProton
+            "SELECT id, name, slug, runner, executable, directory, configpath, installed, playtime, lastplayed, 0 AS hidden FROM games"
         };
+        let mut stmt = conn.prepare(query)?;
 
-        let game_cfg = configpath
-            .as_deref()
-            .and_then(|cp| load_game_yaml(&config_dir.join("games").join(format!("{cp}.yml"))))
-            .unwrap_or_default();
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<f64>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+            ))
+        })?;
 
-        let exe_str = game_cfg.game.exe.clone().or(db_exe).unwrap_or_default();
-        if exe_str.is_empty() {
-            continue;
+        for row in rows {
+            let (
+                _id,
+                opt_name,
+                opt_slug,
+                opt_runner,
+                db_exe,
+                db_dir,
+                configpath,
+                installed,
+                playtime_hrs,
+                lastplayed,
+                hidden,
+            ) = row?;
+
+            if hidden.unwrap_or(0) != 0 {
+                if let Some(cp) = configpath.as_ref() {
+                    seen_configpaths.insert(cp.clone());
+                }
+                if let Some(s) = opt_slug.as_ref() {
+                    seen_slugs.insert(s.clone());
+                }
+                continue;
+            }
+
+            let yaml_path = configpath
+                .as_deref()
+                .map(|cp| games_yaml_dir.join(format!("{cp}.yml")));
+            let game_cfg = yaml_path.as_deref().and_then(load_game_yaml);
+
+            let exe_str = game_cfg
+                .as_ref()
+                .and_then(|c| c.game.exe.clone())
+                .or(db_exe)
+                .unwrap_or_default();
+
+            let is_installed = installed == Some(1);
+            let has_valid_yaml = game_cfg.is_some();
+            let has_exe_on_disk = !exe_str.is_empty() && Path::new(&exe_str).exists();
+            if !is_installed && !has_valid_yaml && !has_exe_on_disk {
+                continue;
+            }
+            if exe_str.is_empty() {
+                continue;
+            }
+
+            let slug = opt_slug
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| configpath.as_deref().map(strip_lutris_config_suffix))
+                .unwrap_or_default();
+            if slug.is_empty() {
+                continue;
+            }
+            let name = opt_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| title_case_slug(&slug));
+
+            if let Some(cp) = configpath.as_ref() {
+                seen_configpaths.insert(cp.clone());
+            }
+            if !seen_slugs.insert(slug.clone()) {
+                continue;
+            }
+
+            let exe_path = PathBuf::from(&exe_str);
+            let platform =
+                classify_lutris_platform(opt_runner.as_deref(), game_cfg.as_ref(), &exe_path);
+            let cfg = game_cfg.unwrap_or_default();
+
+            discovered.push(build_discovered_game(
+                slug,
+                name,
+                platform,
+                exe_path,
+                db_dir,
+                cfg,
+                &global_sys,
+                data_dir,
+                playtime_hrs,
+                lastplayed,
+                &existing_slugs,
+                &existing_exes,
+            ));
         }
-        let exe_path = PathBuf::from(&exe_str);
-        let working_dir = game_cfg
-            .game
-            .working_dir
-            .clone()
-            .or(db_dir)
-            .map(PathBuf::from)
-            .or_else(|| exe_path.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
+    }
 
-        let prefix_path = if platform == GamePlatform::WindowsProton {
-            game_cfg.game.prefix.clone().map(PathBuf::from)
-        } else {
-            None
-        };
-
-        let mut env_map = BTreeMap::new();
-        for (k, v) in &global_sys.env {
-            env_map.insert(k.clone(), yaml_value_to_string(v));
-        }
-        for (k, v) in &game_cfg.system.env {
-            env_map.insert(k.clone(), yaml_value_to_string(v));
-        }
-        let env_vars: Vec<(String, String)> = env_map.into_iter().collect();
-
-        let dll_overrides: Vec<(String, String)> = game_cfg
-            .wine
-            .overrides
-            .iter()
-            .map(|(k, v)| (k.clone(), yaml_value_to_string(v)))
+    // Also scan games/*.yml directly to pick up games whose YAML exists without pga.db installed=1
+    if let Ok(entries) = std::fs::read_dir(&games_yaml_dir) {
+        let mut yaml_files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yml"))
             .collect();
+        yaml_files.sort();
 
-        let mangohud_enabled = game_cfg
-            .system
-            .mangohud
-            .or(global_sys.mangohud)
-            .unwrap_or(false);
-        let gamescope_enabled = game_cfg
-            .system
-            .gamescope
-            .or(global_sys.gamescope)
-            .unwrap_or(false);
-        let gamemode_enabled = game_cfg
-            .system
-            .gamemode
-            .or(global_sys.gamemode)
-            .unwrap_or(false);
+        for path in yaml_files {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if seen_configpaths.contains(stem) {
+                continue;
+            }
+            let Some(cfg) = load_game_yaml(&path) else {
+                continue;
+            };
+            let Some(exe_str) = cfg.game.exe.clone().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let slug = cfg
+                .slug
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| strip_lutris_config_suffix(stem));
+            if !seen_slugs.insert(slug.clone()) {
+                continue;
+            }
+            seen_configpaths.insert(stem.to_string());
 
-        let gamescope_args = build_lutris_gamescope_args(&game_cfg.system, &global_sys);
+            let name = cfg
+                .name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| title_case_slug(&slug));
+            let exe_path = PathBuf::from(&exe_str);
+            let platform = classify_lutris_platform(cfg.runner.as_deref(), Some(&cfg), &exe_path);
 
-        let cover_candidate = data_dir.join("coverart").join(format!("{slug}.jpg"));
-        let hero_candidate = data_dir.join("banners").join(format!("{slug}.jpg"));
-
-        let already_imported = existing_slugs.contains(slug.as_str())
-            || existing_exes.contains(&canonical_or_raw(&exe_path));
-
-        let playtime_seconds = playtime_hrs
-            .map(|h| (h.max(0.0) * 3600.0).round() as u64)
-            .unwrap_or(0);
-
-        discovered.push(LutrisDiscoveredGame {
-            slug,
-            name,
-            platform,
-            exe_path,
-            working_dir,
-            prefix_path,
-            launch_args: game_cfg.game.args.unwrap_or_default(),
-            env_vars,
-            dll_overrides,
-            mangohud_enabled,
-            gamescope_enabled,
-            gamescope_args,
-            gamemode_enabled,
-            ld_preload: game_cfg.linux.ld_preload,
-            ld_library_path: game_cfg.linux.ld_library_path,
-            playtime_seconds,
-            last_played_at: lastplayed,
-            cover_path: cover_candidate.exists().then_some(cover_candidate),
-            hero_path: hero_candidate.exists().then_some(hero_candidate),
-            already_imported,
-        });
+            discovered.push(build_discovered_game(
+                slug,
+                name,
+                platform,
+                exe_path,
+                None,
+                cfg,
+                &global_sys,
+                data_dir,
+                None,
+                None,
+                &existing_slugs,
+                &existing_exes,
+            ));
+        }
     }
 
     Ok(discovered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_discovered_game(
+    slug: String,
+    name: String,
+    platform: GamePlatform,
+    exe_path: PathBuf,
+    db_dir: Option<String>,
+    game_cfg: LutrisYamlConfig,
+    global_sys: &LutrisSystemSection,
+    data_dir: &Path,
+    playtime_hrs: Option<f64>,
+    lastplayed: Option<i64>,
+    existing_slugs: &HashSet<&str>,
+    existing_exes: &HashSet<PathBuf>,
+) -> LutrisDiscoveredGame {
+    let working_dir = game_cfg
+        .game
+        .working_dir
+        .clone()
+        .or(db_dir)
+        .map(PathBuf::from)
+        .or_else(|| exe_path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let prefix_path = if platform == GamePlatform::WindowsProton {
+        game_cfg.game.prefix.clone().map(PathBuf::from)
+    } else {
+        None
+    };
+
+    let mut env_map = BTreeMap::new();
+    for (k, v) in &global_sys.env {
+        env_map.insert(k.clone(), yaml_value_to_string(v));
+    }
+    for (k, v) in &game_cfg.system.env {
+        env_map.insert(k.clone(), yaml_value_to_string(v));
+    }
+    let env_vars: Vec<(String, String)> = env_map.into_iter().collect();
+
+    let dll_overrides: Vec<(String, String)> = game_cfg
+        .wine
+        .overrides
+        .iter()
+        .map(|(k, v)| (k.clone(), yaml_value_to_string(v)))
+        .collect();
+
+    let mangohud_enabled = game_cfg
+        .system
+        .mangohud
+        .or(global_sys.mangohud)
+        .unwrap_or(false);
+    let gamescope_enabled = game_cfg
+        .system
+        .gamescope
+        .or(global_sys.gamescope)
+        .unwrap_or(false);
+    let gamemode_enabled = game_cfg
+        .system
+        .gamemode
+        .or(global_sys.gamemode)
+        .unwrap_or(false);
+
+    let gamescope_args = build_lutris_gamescope_args(&game_cfg.system, global_sys);
+
+    let cover_candidate = data_dir.join("coverart").join(format!("{slug}.jpg"));
+    let hero_candidate = data_dir.join("banners").join(format!("{slug}.jpg"));
+
+    let already_imported = existing_slugs.contains(slug.as_str())
+        || existing_exes.contains(&canonical_or_raw(&exe_path));
+
+    let playtime_seconds = playtime_hrs
+        .map(|h| (h.max(0.0) * 3600.0).round() as u64)
+        .unwrap_or(0);
+
+    LutrisDiscoveredGame {
+        slug,
+        name,
+        platform,
+        exe_path,
+        working_dir,
+        prefix_path,
+        launch_args: game_cfg.game.args.unwrap_or_default(),
+        env_vars,
+        dll_overrides,
+        mangohud_enabled,
+        gamescope_enabled,
+        gamescope_args,
+        gamemode_enabled,
+        ld_preload: game_cfg.linux.ld_preload,
+        ld_library_path: game_cfg.linux.ld_library_path,
+        playtime_seconds,
+        last_played_at: lastplayed,
+        cover_path: cover_candidate.exists().then_some(cover_candidate),
+        hero_path: hero_candidate.exists().then_some(hero_candidate),
+        already_imported,
+    }
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|name| name.eq_ignore_ascii_case(column))
+}
+
+fn classify_lutris_platform(
+    runner: Option<&str>,
+    cfg: Option<&LutrisYamlConfig>,
+    exe_path: &Path,
+) -> GamePlatform {
+    let r = runner.unwrap_or_default().trim().to_ascii_lowercase();
+    if r == "linux" || r.contains("native") {
+        return GamePlatform::LinuxNative;
+    }
+    if r.contains("wine") || r.contains("proton") || r.contains("umu") {
+        return GamePlatform::WindowsProton;
+    }
+    if cfg.is_some_and(|c| c.game.prefix.is_some() || !c.wine.overrides.is_empty()) {
+        return GamePlatform::WindowsProton;
+    }
+    if exe_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return GamePlatform::WindowsProton;
+    }
+    if r.is_empty() {
+        return GamePlatform::LinuxNative;
+    }
+    GamePlatform::WindowsProton
+}
+
+fn strip_lutris_config_suffix(stem: &str) -> String {
+    if let Some((prefix, suffix)) = stem.rsplit_once('-')
+        && !prefix.is_empty()
+        && suffix.chars().all(|c| c.is_ascii_digit())
+    {
+        return prefix.to_string();
+    }
+    stem.to_string()
+}
+
+fn title_case_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = first.to_uppercase().to_string();
+                    out.push_str(chars.as_str());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Converts a discovered Lutris game into a Telekinesis `GameEntry`, optionally cloning

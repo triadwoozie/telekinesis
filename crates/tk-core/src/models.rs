@@ -41,7 +41,8 @@ pub struct Settings {
     pub preferred_languages: Vec<String>,
     pub default_install_dir: PathBuf,
     pub default_staging_dir: PathBuf,
-    pub opt_in_seeding: bool,
+    #[serde(alias = "opt_in_seeding")]
+    pub seed_after_install: bool,
     pub max_download_kbps: u64,
     pub max_upload_kbps: u64,
     pub seed_ratio_cap: f32,
@@ -56,7 +57,7 @@ impl Settings {
             preferred_languages: vec!["english".to_string()],
             default_install_dir,
             default_staging_dir,
-            opt_in_seeding: false,
+            seed_after_install: false,
             max_download_kbps: 0,
             max_upload_kbps: 0,
             seed_ratio_cap: 1.0,

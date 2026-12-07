@@ -140,7 +140,7 @@ fn sqlite_persistence_round_trips() {
     let db = Database::open_in_memory().unwrap();
     let defaults = Settings::with_defaults(PathBuf::from("/games"), PathBuf::from("/staging"));
     let loaded = db.load_settings(defaults.clone()).unwrap();
-    assert!(!loaded.opt_in_seeding);
+    assert!(!loaded.seed_after_install);
     assert_eq!(loaded.preferred_languages, vec!["english".to_string()]);
 
     let job = InstallJob {
@@ -441,4 +441,144 @@ fn linuwux_ini_patcher_and_mirage_detection() {
     assert!(dir.path().join("DenuvOwO.ini.bak").exists());
     let updated = std::fs::read_to_string(&ini_path).unwrap();
     assert!(updated.contains("autoload=false"));
+}
+
+#[test]
+fn lutris_discovery_handles_null_installed_custom_runners_hidden_and_standalone_yaml() {
+    use rusqlite::Connection;
+    use tk_core::lutris::{discover_all_lutris_with_report, discover_lutris_in};
+
+    let tmp = tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    let games_cfg_dir = config_dir.join("games");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&games_cfg_dir).unwrap();
+
+    // Custom Proton/Wine YAML with installed = NULL in pga.db
+    std::fs::write(
+        games_cfg_dir.join("cyberpunk-1.yml"),
+        "game:\n  exe: /games/cp2077/Cyberpunk2077.exe\n  prefix: /prefixes/cp2077\n",
+    )
+    .unwrap();
+    // Standalone YAML not present in pga.db at all
+    std::fs::write(
+        games_cfg_dir.join("hades-2-9.yml"),
+        "name: Hades II\nslug: hades-2\nrunner: umu-launcher\ngame:\n  exe: /games/hades2/Hades2.exe\n",
+    )
+    .unwrap();
+    // Hidden game YAML
+    std::fs::write(
+        games_cfg_dir.join("hidden-game-3.yml"),
+        "game:\n  exe: /games/hidden/game.exe\n",
+    )
+    .unwrap();
+
+    let conn = Connection::open(data_dir.join("pga.db")).unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE games (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            slug TEXT,
+            runner TEXT,
+            executable TEXT,
+            directory TEXT,
+            configpath TEXT,
+            installed INTEGER,
+            playtime REAL,
+            lastplayed INTEGER,
+            hidden INTEGER
+        );
+        INSERT INTO games (name, slug, runner, executable, directory, configpath, installed, playtime, lastplayed, hidden)
+        VALUES
+            ('Cyberpunk 2077', 'cyberpunk', 'wine-ge-custom', '/games/cp2077/Cyberpunk2077.exe', '/games/cp2077', 'cyberpunk-1', NULL, 1.0, 1700000000, 0),
+            ('Hidden Game', 'hidden-game', 'umu', '/games/hidden/game.exe', '/games/hidden', 'hidden-game-3', 1, 0.0, NULL, 1),
+            ('Uninstalled Ghost', 'ghost', 'wine', '/nonexistent/ghost.exe', '/nonexistent', NULL, 0, 0.0, NULL, 0);
+        "#,
+    )
+    .unwrap();
+
+    let found = discover_lutris_in(&data_dir, &config_dir, &[]).unwrap();
+    assert_eq!(found.len(), 2);
+
+    let cp = found.iter().find(|g| g.slug == "cyberpunk").unwrap();
+    assert_eq!(cp.platform, tk_core::GamePlatform::WindowsProton);
+
+    let hades = found.iter().find(|g| g.slug == "hades-2").unwrap();
+    assert_eq!(hades.name, "Hades II");
+    assert_eq!(hades.platform, tk_core::GamePlatform::WindowsProton);
+
+    let report = discover_all_lutris_with_report(&[]);
+    assert!(!report.checked_paths.is_empty());
+}
+
+#[test]
+fn repack_verification_checks_fitgirl_origin_and_structure() {
+    use tk_core::repack_verify::{
+        RepackOriginMetadata, parse_magnet_origin_metadata, parse_torrent_bencode_metadata,
+        verify_repack_metadata,
+    };
+
+    let valid_meta = RepackOriginMetadata {
+        comment: Some("https://fitgirl-repacks.site/elden-ring/".to_string()),
+        ..Default::default()
+    };
+    let valid_files = [
+        "Elden Ring [FitGirl Repack]/setup.exe",
+        "Elden Ring [FitGirl Repack]/fg-01.bin",
+        "Elden Ring [FitGirl Repack]/fg-02.bin",
+        "Elden Ring [FitGirl Repack]/MD5/fitgirl-bins.md5",
+        "Elden Ring [FitGirl Repack]/_Redist/vcredist_x64.exe",
+    ];
+    let ok_report = verify_repack_metadata(&valid_meta, &valid_files);
+    assert!(ok_report.origin_verified);
+    assert!(!ok_report.has_warning());
+
+    // Missing origin attribution
+    let no_origin = RepackOriginMetadata::default();
+    let warn_report = verify_repack_metadata(&no_origin, &valid_files);
+    assert!(!warn_report.origin_verified);
+    assert!(warn_report.has_warning());
+
+    // Unexpected script and non-contiguous volume
+    let bad_files = [
+        "Repack/setup.exe",
+        "Repack/fg-01.bin",
+        "Repack/fg-03.bin",
+        "Repack/MD5/fitgirl-bins.md5",
+        "Repack/payload.ps1",
+        "Repack/helper.exe",
+    ];
+    let bad_report = verify_repack_metadata(&valid_meta, &bad_files);
+    assert!(bad_report.origin_verified);
+    assert!(!bad_report.structure_warnings.is_empty());
+    assert_eq!(
+        bad_report.suspicious_files,
+        vec![
+            "Repack/payload.ps1".to_string(),
+            "Repack/helper.exe".to_string()
+        ]
+    );
+    assert!(bad_report.has_warning());
+
+    // Magnet & bencode parsing
+    let magnet_meta = parse_magnet_origin_metadata(
+        "magnet:?xt=urn:btih:1234&dn=Game+%5BFitGirl+Repack%5D&ws=https%3A%2F%2Ffitgirl-repacks.site%2F",
+    );
+    assert!(
+        magnet_meta
+            .webseeds
+            .iter()
+            .any(|w| w.contains("fitgirl-repacks.site"))
+    );
+
+    let bencode =
+        b"d7:comment31:https://fitgirl-repacks.site/fg4:infod6:source20:fitgirl-repacks.siteee";
+    let b_meta = parse_torrent_bencode_metadata(bencode);
+    assert_eq!(
+        b_meta.comment.as_deref(),
+        Some("https://fitgirl-repacks.site/fg")
+    );
+    assert_eq!(b_meta.source.as_deref(), Some("fitgirl-repacks.site"));
 }

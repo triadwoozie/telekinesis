@@ -10,7 +10,8 @@ use tk_core::hash::verify_fitgirl_md5_manifest;
 use tk_core::linuwux::detect_and_patch_linuwux;
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{
-    LutrisDiscoveredGame, PrefixImportMode, convert_lutris_game, discover_all_lutris_games,
+    LutrisDiscoveredGame, LutrisDiscoveryReport, PrefixImportMode, convert_lutris_game,
+    discover_all_lutris_with_report,
 };
 use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
@@ -39,7 +40,7 @@ use tk_platform::prefix::{dir_size_bytes, prepare_prefix};
 use tk_platform::runners::download_runner;
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
 use tk_platform::telemetry::{detect_running_game_ids, query_drive_spaces};
-use tk_torrent::{ResolvedTorrent, TorrentEngine};
+use tk_torrent::{PostDownloadAction, ResolvedTorrent, TorrentEngine, post_download_action};
 use tokio::sync::{Mutex, mpsc};
 
 #[allow(dead_code)]
@@ -236,7 +237,7 @@ pub enum UiEvent {
     },
     Toast(String),
     #[cfg(target_os = "linux")]
-    LutrisDiscovered(Vec<LutrisDiscoveredGame>),
+    LutrisDiscovered(LutrisDiscoveryReport),
     DefenderStateLoaded {
         status: DefenderComputerStatus,
         exclusions: Vec<DefenderExclusionRecord>,
@@ -943,16 +944,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 let g = db.lock().await;
                                 g.list_games().unwrap_or_default()
                             };
-                            match discover_all_lutris_games(&existing) {
-                                Ok(found) => {
-                                    let _ = event_tx.send(UiEvent::LutrisDiscovered(found)).await;
-                                }
-                                Err(e) => {
-                                    let _ = event_tx
-                                        .send(UiEvent::Toast(format!("Lutris scan error: {e}")))
-                                        .await;
-                                }
-                            }
+                            let report = discover_all_lutris_with_report(&existing);
+                            let _ = event_tx.send(UiEvent::LutrisDiscovered(report)).await;
                             ctx.request_repaint();
                         }
                         #[cfg(target_os = "linux")]
@@ -1653,9 +1646,12 @@ async fn run_install_pipeline(
                 job.updated_at = unix_now();
                 update_job(&job, &db, &tx, &ctx).await;
 
-                if tel.finished {
-                    let seed_allowed = job.seed_override.unwrap_or(settings.opt_in_seeding);
-                    if !seed_allowed {
+                if let Some(action) = post_download_action(
+                    tel.finished,
+                    settings.seed_after_install,
+                    job.seed_override,
+                ) {
+                    if action == PostDownloadAction::StopAtComplete {
                         let _ = engine.pause(&handle).await;
                     }
                     break;
@@ -1762,7 +1758,7 @@ async fn run_install_pipeline(
         }
     }
 
-    let seed_allowed = job.seed_override.unwrap_or(settings.opt_in_seeding);
+    let seed_allowed = job.seed_override.unwrap_or(settings.seed_after_install);
     if job.auto_cleanup && !seed_allowed {
         let roots = paths.managed_cleanup_roots();
         let _ = scoped_remove_dir_all(&job.staging_dir, &roots);

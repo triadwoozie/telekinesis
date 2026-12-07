@@ -302,23 +302,19 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
 
                             // 4. DEFAULT UPSCALING & OVERLAYS
                             section_label(ui, "DEFAULT UPSCALING & OVERLAYS");
-                            ui.columns(3, |cols| {
-                                widgets::toggle_switch(
-                                    &mut cols[0],
-                                    &mut app.settings_default_fsr4,
-                                    "FSR 4 Upgrade",
+                            for (label, value) in [
+                                ("FSR 4 Upgrade", &mut app.settings_default_fsr4),
+                                ("MangoHud", &mut app.settings_default_mangohud),
+                                ("Gamescope", &mut app.settings_default_gamescope),
+                            ] {
+                                ui.allocate_ui_with_layout(
+                                    vec2(content_w, 32.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        widgets::toggle_switch(ui, value, label);
+                                    },
                                 );
-                                widgets::toggle_switch(
-                                    &mut cols[1],
-                                    &mut app.settings_default_mangohud,
-                                    "MangoHud",
-                                );
-                                widgets::toggle_switch(
-                                    &mut cols[2],
-                                    &mut app.settings_default_gamescope,
-                                    "Gamescope",
-                                );
-                            });
+                            }
                             helper_caption(
                                 ui,
                                 "Default GPU upscaling and performance overlay flags for new prefixes.",
@@ -371,29 +367,29 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     col_w,
                                     "Disabled on Complete",
                                     "Stops upload at 100%",
-                                    !app.settings.opt_in_seeding,
+                                    !app.settings.seed_after_install,
                                 )
                                 .clicked()
                                 {
-                                    app.settings.opt_in_seeding = false;
+                                    app.settings.seed_after_install = false;
                                     changed = true;
                                 }
                                 if selectable_option_tile(
                                     ui,
                                     col_w,
-                                    "Opt-In Seeding",
+                                    "Seed After Install (optional, default OFF)",
                                     "Seeds up to target ratio",
-                                    app.settings.opt_in_seeding,
+                                    app.settings.seed_after_install,
                                 )
                                 .clicked()
                                 {
-                                    app.settings.opt_in_seeding = true;
+                                    app.settings.seed_after_install = true;
                                     changed = true;
                                 }
                             });
                             helper_caption(
                                 ui,
-                                "Controls whether completed repack torrents continue uploading to peers.",
+                                "Uploads normally while downloading; stops automatically once 100% complete unless enabled.",
                             );
 
                             // 7. WINDOWS DEFENDER (Windows only)

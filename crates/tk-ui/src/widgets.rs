@@ -467,6 +467,29 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     resp
 }
 
+pub fn frameless_drag_value<Num: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut Num,
+    speed: f64,
+    range: std::ops::RangeInclusive<Num>,
+    size: Vec2,
+) -> Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.hovered.weak_bg_fill = Color32::TRANSPARENT;
+        w.hovered.bg_fill = Color32::TRANSPARENT;
+        w.hovered.bg_stroke = Stroke::NONE;
+        w.active.weak_bg_fill = Color32::TRANSPARENT;
+        w.active.bg_fill = Color32::TRANSPARENT;
+        w.active.bg_stroke = Stroke::NONE;
+        ui.add_sized(size, egui::DragValue::new(value).speed(speed).range(range))
+    })
+    .inner
+}
+
 pub fn toggle_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width().min(460.0), 24.0), Sense::click());

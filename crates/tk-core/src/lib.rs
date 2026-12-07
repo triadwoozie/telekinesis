@@ -10,6 +10,7 @@ pub mod lutris;
 pub mod models;
 pub mod paths;
 pub mod pe;
+pub mod repack_verify;
 pub mod steam;
 
 pub use db::Database;

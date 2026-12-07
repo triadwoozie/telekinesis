@@ -42,6 +42,8 @@ pub struct LutrisImportModalState {
     pub items: Vec<LutrisDiscoveredGame>,
     pub selected: Vec<bool>,
     pub prefix_mode: PrefixImportMode,
+    pub checked_paths: Vec<PathBuf>,
+    pub errors: Vec<String>,
 }
 
 pub struct TelekinesisApp {
@@ -237,6 +239,8 @@ impl TelekinesisApp {
             items: Vec::new(),
             selected: Vec::new(),
             prefix_mode: PrefixImportMode::InPlace,
+            checked_paths: Vec::new(),
+            errors: Vec::new(),
         });
         self.send_cmd(BackendCommand::DiscoverLutris);
     }
@@ -292,6 +296,7 @@ impl TelekinesisApp {
                         match res {
                             Ok(resolved) => {
                                 modal.error = None;
+                                modal.unverified_acknowledged = false;
                                 modal.files = resolved.files.clone();
                                 modal.install_dir =
                                     self.settings.default_install_dir.join(&resolved.title);
@@ -339,13 +344,15 @@ impl TelekinesisApp {
                 }
                 UiEvent::Toast(msg) => self.toast_text = Some(msg),
                 #[cfg(target_os = "linux")]
-                UiEvent::LutrisDiscovered(items) => {
-                    let selected = items.iter().map(|i| !i.already_imported).collect();
+                UiEvent::LutrisDiscovered(report) => {
+                    let selected = report.games.iter().map(|i| !i.already_imported).collect();
                     self.lutris_modal = Some(LutrisImportModalState {
                         loading: false,
-                        items,
+                        items: report.games,
                         selected,
                         prefix_mode: PrefixImportMode::InPlace,
+                        checked_paths: report.checked_paths,
+                        errors: report.errors,
                     });
                 }
                 UiEvent::DefenderStateLoaded {
@@ -1544,7 +1551,7 @@ impl TelekinesisApp {
                         ui.set_width(inner_w);
 
                         ui.label(
-                            RichText::new("Add a FitGirl Repack")
+                            RichText::new("Add a Repack")
                                 .size(theme::FONT_TITLE)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
@@ -1552,7 +1559,7 @@ impl TelekinesisApp {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "Paste a magnet URI, select a .torrent file, or import an existing Windows game folder.",
+                                "Paste a magnet URI, select a .torrent file, or scan an existing game folder.",
                             )
                             .size(theme::FONT_BODY)
                             .color(theme::TEXT_MUTED),
@@ -1587,7 +1594,7 @@ impl TelekinesisApp {
                                 if widgets::primary_button(
                                     ui,
                                     None,
-                                    "Resolve",
+                                    "Install",
                                     Some(resolve_w),
                                     36.0,
                                 )
@@ -1993,6 +2000,14 @@ impl TelekinesisApp {
                                         .max_height((body_h - 38.0).max(200.0))
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
+                                        Frame::new()
+                                            .inner_margin(Margin {
+                                                left: 0,
+                                                right: 12,
+                                                top: 0,
+                                                bottom: 0,
+                                            })
+                                            .show(ui, |ui| {
                                         let full_w = ui.available_width();
                                         ui.label(
                                             RichText::new("DOWNLOAD SPEED")
@@ -2028,7 +2043,7 @@ impl TelekinesisApp {
                                             vec2(full_w, 52.0),
                                             theme::STATUS_OK,
                                             theme::STATUS_OK,
-                                            "Upload (Opt-In Seeding)",
+                                            "Upload (Active / Seed)",
                                             &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
                                         );
 
@@ -2090,16 +2105,14 @@ impl TelekinesisApp {
                                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                             .corner_radius(CornerRadius::same(6))
                                             .show(ui, |ui| {
-                                                if ui
-                                                    .add_sized(
-                                                        vec2(68.0, 28.0),
-                                                        egui::DragValue::new(
-                                                            &mut self.max_dl_mbps_buf,
-                                                        )
-                                                        .speed(0.5)
-                                                        .range(0.0..=1000.0),
-                                                    )
-                                                    .changed()
+                                                if widgets::frameless_drag_value(
+                                                    ui,
+                                                    &mut self.max_dl_mbps_buf,
+                                                    0.5,
+                                                    0.0..=1000.0,
+                                                    vec2(68.0, 28.0),
+                                                )
+                                                .changed()
                                                 {
                                                     self.settings.max_download_kbps =
                                                         (self.max_dl_mbps_buf * 1024.0) as u64;
@@ -2114,16 +2127,14 @@ impl TelekinesisApp {
                                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                             .corner_radius(CornerRadius::same(6))
                                             .show(ui, |ui| {
-                                                if ui
-                                                    .add_sized(
-                                                        vec2(68.0, 28.0),
-                                                        egui::DragValue::new(
-                                                            &mut self.max_ul_mbps_buf,
-                                                        )
-                                                        .speed(0.5)
-                                                        .range(0.0..=1000.0),
-                                                    )
-                                                    .changed()
+                                                if widgets::frameless_drag_value(
+                                                    ui,
+                                                    &mut self.max_ul_mbps_buf,
+                                                    0.5,
+                                                    0.0..=1000.0,
+                                                    vec2(68.0, 28.0),
+                                                )
+                                                .changed()
                                                 {
                                                     self.settings.max_upload_kbps =
                                                         (self.max_ul_mbps_buf * 1024.0) as u64;
@@ -2134,13 +2145,18 @@ impl TelekinesisApp {
                                     ui.add_space(6.0);
                                     if widgets::toggle_switch(
                                         ui,
-                                        &mut self.settings.opt_in_seeding,
-                                        "Opt-In Seeding (default OFF)",
+                                        &mut self.settings.seed_after_install,
+                                        "Seed After Install (optional, default OFF)",
                                     )
                                     .clicked()
                                     {
                                         changed = true;
                                     }
+                                    ui.label(
+                                        RichText::new("Uploads normally while downloading; stops automatically once 100% complete unless enabled.")
+                                            .size(11.0)
+                                            .color(theme::TEXT_MUTED),
+                                    );
                                     ui.add_space(6.0);
                                     widgets::form_row(ui, "Stop-at-Ratio Cap", |ui| {
                                         Frame::new()
@@ -2148,16 +2164,14 @@ impl TelekinesisApp {
                                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                             .corner_radius(CornerRadius::same(6))
                                             .show(ui, |ui| {
-                                                changed |= ui
-                                                    .add_sized(
-                                                        vec2(68.0, 28.0),
-                                                        egui::DragValue::new(
-                                                            &mut self.settings.seed_ratio_cap,
-                                                        )
-                                                        .speed(0.1)
-                                                        .range(0.0..=10.0),
-                                                    )
-                                                    .changed();
+                                                changed |= widgets::frameless_drag_value(
+                                                    ui,
+                                                    &mut self.settings.seed_ratio_cap,
+                                                    0.1,
+                                                    0.0..=10.0,
+                                                    vec2(68.0, 28.0),
+                                                )
+                                                .changed();
                                             });
                                     });
                                     if changed {
@@ -2215,16 +2229,21 @@ impl TelekinesisApp {
                                             .color(theme::TEXT_MUTED),
                                     );
                                     ui.horizontal(|ui| {
-                                        ui.add(
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let change_btn_w = 78.0;
+                                        let path_w =
+                                            (ui.available_width() - change_btn_w - 8.0).max(110.0);
+                                        ui.add_sized(
+                                            vec2(path_w, 32.0),
                                             egui::TextEdit::singleline(&mut self.default_install_buf)
-                                                .desired_width((full_w - 86.0).max(110.0)),
+                                                .margin(Margin::symmetric(10, 7)),
                                         );
                                         if widgets::secondary_button(
                                             ui,
                                             None,
                                             "Change",
-                                            Some(78.0),
-                                            28.0,
+                                            Some(change_btn_w),
+                                            32.0,
                                         )
                                         .clicked()
                                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
@@ -2237,6 +2256,7 @@ impl TelekinesisApp {
                                             ));
                                         }
                                     });
+                                        });
                                 });
                             });
                     });
@@ -2316,8 +2336,9 @@ impl TelekinesisApp {
                                     });
                                 }
                             }
-                            let mut seed =
-                                job.seed_override.unwrap_or(self.settings.opt_in_seeding);
+                            let mut seed = job
+                                .seed_override
+                                .unwrap_or(self.settings.seed_after_install);
                             if widgets::checkbox(ui, &mut seed, "Seed").clicked() {
                                 self.send_cmd(BackendCommand::ToggleJobSeed {
                                     job_id: job.job_id.clone(),
@@ -2734,7 +2755,7 @@ impl TelekinesisApp {
                                     _ => {
                                         widgets::checkbox(
                                             ui,
-                                            &mut self.settings.opt_in_seeding,
+                                            &mut self.settings.seed_after_install,
                                             "Auto-delete staging files after setup",
                                         );
                                         ui.label(
@@ -3080,6 +3101,7 @@ impl TelekinesisApp {
         let mut trigger_install = false;
 
         egui::Window::new("Add FitGirl Repack")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -3143,7 +3165,50 @@ impl TelekinesisApp {
                 }
 
                 if let Some(resolved) = &modal.resolved {
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+                    let has_warning = resolved.verification.has_warning();
+                    if has_warning {
+                        Frame::new()
+                            .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)))
+                            .corner_radius(theme::RADIUS_CONTROL)
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Unverified Repack Source")
+                                        .size(theme::FONT_SECTION)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("This package does not contain verified fitgirl-repacks.site origin metadata (or has non-standard files). Verify the source and file list before installing.")
+                                        .size(12.0)
+                                        .color(theme::TEXT_BODY),
+                                );
+                                for w in &resolved.verification.structure_warnings {
+                                    ui.label(
+                                        RichText::new(format!("• {w}"))
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(0xf0, 0xb8, 0xb0)),
+                                    );
+                                }
+                                for s in &resolved.verification.suspicious_files {
+                                    ui.label(
+                                        RichText::new(format!("• Suspicious file: {s}"))
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(0xf0, 0xb8, 0xb0)),
+                                    );
+                                }
+                                ui.add_space(6.0);
+                                widgets::checkbox(
+                                    ui,
+                                    &mut modal.unverified_acknowledged,
+                                    "I understand and want to install this package anyway",
+                                );
+                            });
+                        ui.add_space(10.0);
+                    }
                     let total_selected: u64 = modal
                         .files
                         .iter()
@@ -3298,18 +3363,22 @@ impl TelekinesisApp {
                     }
 
                     ui.add_space(12.0);
+                    let can_install =
+                        !resolved.verification.has_warning() || modal.unverified_acknowledged;
                     ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                        if widgets::primary_button(
-                            ui,
-                            Some(icons::DOWNLOAD_SIMPLE),
-                            "Install",
-                            Some(124.0),
-                            32.0,
-                        )
-                        .clicked()
-                        {
-                            trigger_install = true;
-                        }
+                        ui.add_enabled_ui(can_install, |ui| {
+                            if widgets::primary_button(
+                                ui,
+                                Some(icons::DOWNLOAD_SIMPLE),
+                                "Install",
+                                Some(124.0),
+                                32.0,
+                            )
+                            .clicked()
+                            {
+                                trigger_install = true;
+                            }
+                        });
                         if widgets::secondary_button(ui, None, "Cancel", Some(88.0), 32.0).clicked()
                         {
                             keep_open = false;
@@ -3373,6 +3442,7 @@ impl TelekinesisApp {
         };
         let mut keep_open = true;
         egui::Window::new("Native Wine Dependency Manager")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -3484,6 +3554,7 @@ impl TelekinesisApp {
         let mut import_items: Option<(Vec<LutrisDiscoveredGame>, PrefixImportMode)> = None;
 
         egui::Window::new("Import from Lutris")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -3563,6 +3634,38 @@ impl TelekinesisApp {
                                     .size(theme::FONT_BODY)
                                     .color(theme::TEXT_MUTED),
                             );
+                            if !modal.checked_paths.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Paths checked:")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(theme::TEXT_FAINT),
+                                );
+                                for p in &modal.checked_paths {
+                                    ui.label(
+                                        RichText::new(format!("  • {}", p.display()))
+                                            .size(11.0)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                            }
+                            if !modal.errors.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Errors:")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(theme::STATUS_ERR),
+                                );
+                                for err in &modal.errors {
+                                    ui.label(
+                                        RichText::new(format!("  • {err}"))
+                                            .size(11.0)
+                                            .color(theme::STATUS_ERR),
+                                    );
+                                }
+                            }
                         } else {
                             for (idx, item) in modal.items.iter().enumerate() {
                                 let sel = modal.selected.get_mut(idx);
@@ -3655,6 +3758,7 @@ impl TelekinesisApp {
         let mut decision: Option<bool> = None;
 
         egui::Window::new("Configure Windows Defender Exclusions?")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -3801,6 +3905,7 @@ impl TelekinesisApp {
         let cmd = self.umip_cmd.clone();
 
         egui::Window::new("Disable UMIP in Bootloader")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
