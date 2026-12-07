@@ -1,7 +1,7 @@
 use crate::backend::{BackendCommand, BackendHandle, PrefixStats, UiEvent, spawn_backend};
 use crate::view_model::{
     InspectorTab, LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy,
-    StorageCategory, ViewMode, active_jobs, filter_and_sort_games, recent_games,
+    StorageCategory, ViewMode, active_jobs, filter_and_sort_games,
 };
 use crate::{icons, theme, widgets};
 use egui::{
@@ -50,7 +50,6 @@ pub struct TelekinesisApp {
 
     preflight: Option<PreFlightState>,
     deps_modal_game_id: Option<String>,
-    recent_popover_open: bool,
     filter_popover_open: bool,
     quick_magnet_input: String,
 
@@ -132,7 +131,6 @@ impl TelekinesisApp {
             defender_cache: HashMap::new(),
             preflight: None,
             deps_modal_game_id: None,
-            recent_popover_open: false,
             filter_popover_open: false,
             quick_magnet_input: String::new(),
             dl_history: VecDeque::from(vec![0.0; 48]),
@@ -424,182 +422,6 @@ impl TelekinesisApp {
                     });
                 });
             });
-    }
-
-    fn render_bottom_bar(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
-        let active = active_jobs(&self.jobs);
-        let dl_now = self.dl_history.back().copied().unwrap_or(0.0);
-        let center_text = if let Some(first) = active.first() {
-            format!(
-                "Downloads · {:.1} MB/s · {} {:.0}%",
-                dl_now,
-                first.stage.as_str(),
-                first.progress * 100.0
-            )
-        } else {
-            "Downloads · Idle".to_string()
-        };
-        let has_active = !active.is_empty();
-
-        let cachy_ver = self
-            .runners
-            .iter()
-            .find(|r| r.kind == RunnerKind::ProtonCachyOs && r.is_active)
-            .map(|r| r.version.as_str())
-            .unwrap_or("Proton-CachyOS");
-
-        let hw_summary = if cfg!(target_os = "windows") {
-            "Defender: Active".to_string()
-        } else {
-            cachy_ver.to_string()
-        };
-
-        let mut recent_btn_rect = Rect::NOTHING;
-
-        egui::Panel::bottom("tk_bottom_bar")
-            .exact_size(28.0)
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1d, 225))
-                    .corner_radius(CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: theme::WINDOW_RADIUS,
-                        se: theme::WINDOW_RADIUS,
-                    })
-                    .inner_margin(Margin::symmetric(16, 3))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER)),
-            )
-            .show_inside(root_ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(84.0, 22.0), Sense::click());
-                    recent_btn_rect = r;
-                    let p = ui.painter();
-                    if resp.hovered() || self.recent_popover_open {
-                        p.rect_filled(r, theme::RADIUS_COVER, theme::CONTROL_HOVER);
-                    }
-                    icons::paint_glyph(
-                        p,
-                        pos2(r.min.x + 10.0, r.center().y),
-                        icons::CLOCK_COUNTER_CLOCKWISE,
-                        12.0,
-                        theme::TEXT_MUTED,
-                    );
-                    p.text(
-                        pos2(r.min.x + 22.0, r.center().y),
-                        Align2::LEFT_CENTER,
-                        "Recent",
-                        theme::caption_font(),
-                        theme::TEXT_BODY,
-                    );
-                    icons::paint_glyph(
-                        p,
-                        pos2(r.max.x - 10.0, r.center().y),
-                        icons::CARET_UP,
-                        10.0,
-                        theme::TEXT_MUTED,
-                    );
-                    if resp.clicked() {
-                        self.recent_popover_open = !self.recent_popover_open;
-                    }
-
-                    let avail = ui.available_width();
-                    let pad = ((avail - 380.0) * 0.5).max(16.0);
-                    ui.add_space(pad);
-                    let (dl_r, dl_resp) = ui.allocate_exact_size(vec2(200.0, 22.0), Sense::click());
-                    let dl_color = if has_active {
-                        theme::ACCENT_TELEMETRY
-                    } else {
-                        theme::TEXT_MUTED
-                    };
-                    icons::paint_glyph(
-                        ui.painter(),
-                        pos2(dl_r.center().x - 56.0, dl_r.center().y),
-                        icons::DOWNLOAD_SIMPLE,
-                        12.0,
-                        dl_color,
-                    );
-                    ui.painter().text(
-                        pos2(dl_r.center().x + 6.0, dl_r.center().y),
-                        Align2::CENTER_CENTER,
-                        center_text,
-                        theme::caption_font(),
-                        dl_color,
-                    );
-                    if dl_resp.clicked() {
-                        self.nav.push(NavRoute::Downloads);
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("v0.1.0")
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(hw_summary)
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                });
-            });
-
-        if self.recent_popover_open {
-            let anchor = pos2(recent_btn_rect.min.x, recent_btn_rect.min.y - 6.0);
-            egui::Area::new(egui::Id::new("recent_games_popover"))
-                .order(egui::Order::Foreground)
-                .pivot(Align2::LEFT_BOTTOM)
-                .fixed_pos(anchor)
-                .show(ctx, |ui| {
-                    Frame::new()
-                        .fill(theme::CARD_BG)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(theme::RADIUS_CARD)
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(240.0);
-                            ui.label(
-                                RichText::new("Recent Games")
-                                    .size(theme::FONT_SECTION)
-                                    .strong()
-                                    .color(theme::TEXT_SECTION),
-                            );
-                            ui.add_space(6.0);
-                            let recents: Vec<GameEntry> =
-                                recent_games(&self.games, 5).into_iter().cloned().collect();
-                            if recents.is_empty() {
-                                ui.label(
-                                    RichText::new("No games launched yet.")
-                                        .size(theme::FONT_BODY)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                            } else {
-                                for g in recents {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(&g.title)
-                                                .size(theme::FONT_BODY)
-                                                .color(theme::TEXT_BODY),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if ui.small_button("Play").clicked() {
-                                                    self.send_cmd(BackendCommand::LaunchGame {
-                                                        game_id: g.game_id.clone(),
-                                                    });
-                                                    self.recent_popover_open = false;
-                                                }
-                                            },
-                                        );
-                                    });
-                                }
-                            }
-                        });
-                });
-        }
     }
 
     fn render_right_dock(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
@@ -3162,7 +2984,6 @@ impl eframe::App for TelekinesisApp {
         );
 
         self.render_top_chrome(&ctx, ui);
-        self.render_bottom_bar(&ctx, ui);
         self.render_right_dock(&ctx, ui);
 
         match self.nav.current() {

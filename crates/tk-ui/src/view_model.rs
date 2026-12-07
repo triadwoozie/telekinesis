@@ -246,6 +246,7 @@ pub fn filter_and_sort_games<'a>(
     out
 }
 
+#[allow(dead_code)]
 pub fn recent_games(games: &[GameEntry], limit: usize) -> Vec<&GameEntry> {
     let mut sorted: Vec<&GameEntry> = games.iter().collect();
     sorted.sort_by_key(|a| std::cmp::Reverse(a.last_played_at));
