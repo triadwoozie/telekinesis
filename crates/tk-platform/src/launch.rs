@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use tk_core::{Fsr4Mode, GameEntry, GamePlatform, RunnerEntry};
+#[cfg(target_os = "windows")]
+use tk_core::{GameEntry, RunnerEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
@@ -34,10 +37,16 @@ pub fn build_game_launch_plan_with_linuwux(
     #[cfg(target_os = "windows")]
     {
         let _ = (runner, linuwux_so);
+        let mut args: Vec<String> = game
+            .launch_args
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
+        args.extend(extra_args.iter().cloned());
         return LaunchPlan {
             program: game.exe_path.to_string_lossy().to_string(),
-            args: extra_args.to_vec(),
-            envs: Vec::new(),
+            args,
+            envs: game.env_vars.clone(),
             working_dir,
         };
     }

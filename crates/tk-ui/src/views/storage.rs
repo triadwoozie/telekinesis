@@ -134,7 +134,31 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
             ui.add_space(18.0);
 
             // 2. 6 Interactive Category Cards (10px gap, 74px height, 12px radius, 14px padding)
-            let cat_data: [(StorageCategory, u64, Color32); 6] = [
+            #[cfg(target_os = "windows")]
+            let cat_data: Vec<(StorageCategory, u64, Color32)> = vec![
+                (
+                    StorageCategory::InstalledGames,
+                    app.prefix_stats.installed_games_bytes,
+                    theme::CAT_GAMES,
+                ),
+                (
+                    StorageCategory::RepackStaging,
+                    app.prefix_stats.staging_bytes,
+                    theme::CAT_STAGING,
+                ),
+                (
+                    StorageCategory::BuildSnapshots,
+                    app.prefix_stats.snapshots_bytes,
+                    theme::CAT_SNAPSHOTS,
+                ),
+                (
+                    StorageCategory::ArtMetadata,
+                    app.prefix_stats.art_bytes,
+                    theme::CAT_ART,
+                ),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let cat_data: Vec<(StorageCategory, u64, Color32)> = vec![
                 (
                     StorageCategory::InstalledGames,
                     app.prefix_stats.installed_games_bytes,
@@ -168,10 +192,11 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
             ];
 
             let avail_w = ui.available_width();
-            let tile_w = ((avail_w - 50.0) / 6.0).max(120.0);
+            let tile_count = cat_data.len() as f32;
+            let tile_w = ((avail_w - 10.0 * (tile_count - 1.0)) / tile_count).max(120.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                for (cat, bytes, accent) in cat_data {
+                for &(cat, bytes, accent) in &cat_data {
                     let selected = app.storage_cat == cat;
                     let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, 74.0), Sense::click());
                     let p = ui.painter();
@@ -254,7 +279,7 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
                 let usable_w = (bar_rect.width() - tail_w).max(0.0);
                 let font = FontId::proportional(11.0);
 
-                for (cat, bytes, accent) in cat_data {
+                for &(cat, bytes, accent) in &cat_data {
                     if bytes == 0 {
                         continue;
                     }

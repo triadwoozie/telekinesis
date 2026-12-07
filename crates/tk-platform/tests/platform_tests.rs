@@ -1,10 +1,15 @@
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 use tempfile::tempdir;
+#[cfg(not(target_os = "windows"))]
 use tk_core::{Fsr4Mode, GameEntry, RunnerEntry, RunnerKind};
+#[cfg(not(target_os = "windows"))]
 use tk_platform::launch::build_game_launch_plan;
+#[cfg(target_os = "linux")]
 use tk_platform::registry::{apply_dll_overrides, read_dll_overrides, remove_dll_overrides};
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
 
+#[cfg(target_os = "linux")]
 #[test]
 fn user_reg_dll_overrides_round_trip() {
     let dir = tempdir().unwrap();

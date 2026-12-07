@@ -6,6 +6,9 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
+#[cfg(not(target_os = "linux"))]
+use tk_core::GameEntry;
+#[cfg(target_os = "linux")]
 use tk_core::{Fsr4Mode, GameEntry, GamePlatform};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,6 +126,13 @@ pub fn render_cover_card(
         );
         p.galley(title_pos, title_galley, theme::TEXT_PRIMARY);
 
+        #[cfg(target_os = "windows")]
+        let plat_label = if game.steam_app_id.is_some() {
+            "Installed"
+        } else {
+            "Local"
+        };
+        #[cfg(not(target_os = "windows"))]
         let plat_label = match game.platform {
             GamePlatform::WindowsProton => "Proton-CachyOS",
             GamePlatform::LinuxNative => "Native Linux",
@@ -210,6 +220,7 @@ pub fn render_cover_card(
             });
         }
 
+        #[cfg(target_os = "linux")]
         if game.fsr4_mode != Fsr4Mode::Off {
             let pill = Rect::from_min_size(
                 pos2(bar.max.x - 48.0, bar.center().y - 9.0),
@@ -254,6 +265,15 @@ pub fn render_cover_card(
         pos2(footer_rect.min.x, footer_rect.min.y + 8.0),
         footer_rect.max,
     );
+    #[cfg(target_os = "windows")]
+    let sub_text = if is_running {
+        "Running"
+    } else if game.steam_app_id.is_some() {
+        "Installed"
+    } else {
+        "Local"
+    };
+    #[cfg(not(target_os = "windows"))]
     let sub_text = if is_running {
         "Running"
     } else if !game.runner_id.trim().is_empty() {

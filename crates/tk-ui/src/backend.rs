@@ -3,10 +3,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
+#[cfg(target_os = "linux")]
+use tk_core::DependencyKind;
 use tk_core::classifier::evaluate_system_ram_cap;
 use tk_core::defender_scope::validate_defender_exclusion_path;
 use tk_core::detect::detect_primary_executable;
 use tk_core::hash::verify_fitgirl_md5_manifest;
+#[cfg(target_os = "linux")]
 use tk_core::linuwux::detect_and_patch_linuwux;
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{
@@ -17,15 +20,17 @@ use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
 use tk_core::steam::{find_lutris_coverart_replacement, is_landscape_image, resolve_steam_art};
 use tk_core::{
-    AppPaths, Database, DefenderExclusionRecord, DependencyKind, DriveSpaceInfo, Fsr4Mode,
-    GameEntry, GamePlatform, GameSnapshot, InstallJob, InstallStage, LinuwuxConfig,
-    PrefixDependency, RunnerEntry, RunnerKind, Settings,
+    AppPaths, Database, DefenderExclusionRecord, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform,
+    GameSnapshot, InstallJob, InstallStage, LinuwuxConfig, PrefixDependency, RunnerEntry,
+    RunnerKind, Settings,
 };
 use tk_platform::defender::{
     DefenderComputerStatus, DefenderManager, DefenderStatus, QuarantineAlert,
     check_defender_status, set_defender_exclusion,
 };
+#[cfg(target_os = "linux")]
 use tk_platform::deps::{curated_runtimes, install_dll_dependency, uninstall_dependency};
+use tk_platform::dir_size_bytes;
 use tk_platform::launch::{build_game_launch_plan_with_linuwux, build_repack_setup_plan};
 #[cfg(target_os = "linux")]
 use tk_platform::linux::{
@@ -36,7 +41,9 @@ use tk_platform::linux::{
     },
     linuwux_runtime::{install_or_update_linuwux, installed_linuwux_version, linuwux_so_path},
 };
-use tk_platform::prefix::{dir_size_bytes, prepare_prefix};
+#[cfg(target_os = "linux")]
+use tk_platform::prefix::prepare_prefix;
+#[cfg(target_os = "linux")]
 use tk_platform::runners::download_runner;
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
 use tk_platform::telemetry::{detect_running_game_ids, query_drive_spaces};
@@ -113,17 +120,24 @@ pub enum BackendCommand {
     LoadGameDetails {
         game_id: String,
     },
+    #[cfg(target_os = "linux")]
     AddCuratedDependency {
         game_id: String,
         runtime_id: String,
     },
+    #[cfg(target_os = "linux")]
     AddCustomDependency {
         game_id: String,
         path: PathBuf,
     },
+    #[cfg(target_os = "linux")]
     RemoveDependency {
         game_id: String,
         dep_id: i64,
+    },
+    #[cfg(target_os = "windows")]
+    RunRedistributables {
+        game_id: String,
     },
     CreateSnapshot {
         game_id: String,
@@ -132,9 +146,11 @@ pub enum BackendCommand {
         game_id: String,
         snapshot_id: i64,
     },
+    #[cfg(target_os = "linux")]
     UpdateRunner {
         kind: RunnerKind,
     },
+    #[cfg(target_os = "linux")]
     RollbackRunner {
         kind: RunnerKind,
     },
@@ -211,6 +227,7 @@ pub enum UiEvent {
     RepackResolved(Result<ResolvedTorrent, String>),
     JobsUpdated(Vec<InstallJob>),
     GamesUpdated(Vec<GameEntry>),
+    #[allow(dead_code)]
     RunnersUpdated(Vec<RunnerEntry>),
     DependenciesLoaded {
         game_id: String,
@@ -589,6 +606,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             .and_then(|m| m.product_name.clone())
                                             .unwrap_or(fallback_title);
                                         let game_id = format!("game-{}", unix_now());
+                                        #[cfg(target_os = "linux")]
                                         let prefix_dir = if platform == GamePlatform::WindowsProton
                                         {
                                             let d = p.prefixes_dir.join(&game_id);
@@ -597,6 +615,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         } else {
                                             PathBuf::new()
                                         };
+                                        #[cfg(not(target_os = "linux"))]
+                                        let prefix_dir = PathBuf::new();
                                         let steam_art =
                                             resolve_steam_art(&client, &title, &p.art_dir)
                                                 .await
@@ -607,12 +627,24 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             .map(|a| a.name.clone())
                                             .unwrap_or(title);
                                         let steam_app_id = steam_art.as_ref().map(|a| a.app_id);
-                                        let linuwux_rep = detect_and_patch_linuwux(
-                                            &folder,
-                                            &final_title,
-                                            steam_app_id,
-                                        );
+                                        #[cfg(target_os = "linux")]
+                                        let linuwux_config = {
+                                            let linuwux_rep = detect_and_patch_linuwux(
+                                                &folder,
+                                                &final_title,
+                                                steam_app_id,
+                                            );
+                                            LinuwuxConfig {
+                                                enabled: linuwux_rep.detected,
+                                                proton_avx: linuwux_rep.detected
+                                                    && linuwux_rep.is_ac_mirage,
+                                                ..Default::default()
+                                            }
+                                        };
+                                        #[cfg(not(target_os = "linux"))]
+                                        let linuwux_config = LinuwuxConfig::default();
                                         let g = db_c.lock().await;
+                                        #[cfg(target_os = "linux")]
                                         let runner_id = if platform == GamePlatform::WindowsProton {
                                             g.list_runners()
                                                 .unwrap_or_default()
@@ -626,6 +658,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         } else {
                                             String::new()
                                         };
+                                        #[cfg(not(target_os = "linux"))]
+                                        let runner_id = "Native".to_string();
                                         let game = GameEntry {
                                             game_id,
                                             title: final_title,
@@ -663,12 +697,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             ld_preload: None,
                                             ld_library_path: None,
                                             lutris_slug: None,
-                                            linuwux_config: LinuwuxConfig {
-                                                enabled: linuwux_rep.detected,
-                                                proton_avx: linuwux_rep.detected
-                                                    && linuwux_rep.is_ac_mirage,
-                                                ..Default::default()
-                                            },
+                                            linuwux_config,
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -835,25 +864,39 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     &[],
                                     linuwux_so.as_deref(),
                                 );
-                                let spawn_res = std::process::Command::new(&plan.program)
-                                    .args(&plan.args)
-                                    .envs(plan.envs)
-                                    .current_dir(&plan.working_dir)
-                                    .spawn();
+                                #[cfg(target_os = "windows")]
+                                let spawn_res: Result<(), String> =
+                                    tk_platform::windows::process::spawn_win32_process(
+                                        &PathBuf::from(&plan.program),
+                                        &plan.args,
+                                        &plan.working_dir,
+                                        &plan.envs,
+                                        false,
+                                        false,
+                                    )
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string());
+                                #[cfg(not(target_os = "windows"))]
+                                let spawn_res: Result<(), String> =
+                                    std::process::Command::new(&plan.program)
+                                        .args(&plan.args)
+                                        .envs(plan.envs)
+                                        .current_dir(&plan.working_dir)
+                                        .spawn()
+                                        .map(|mut child| {
+                                            #[cfg(target_os = "linux")]
+                                            if game.linuwux_config.enabled
+                                                && game.linuwux_config.manage_dkms_module
+                                            {
+                                                tokio::task::spawn_blocking(move || {
+                                                    let _ = child.wait();
+                                                    let _ = run_pkexec_dkms_restore();
+                                                });
+                                            }
+                                        })
+                                        .map_err(|e| e.to_string());
                                 match spawn_res {
-                                    Ok(mut child) => {
-                                        #[cfg(target_os = "linux")]
-                                        if game.linuwux_config.enabled
-                                            && game.linuwux_config.manage_dkms_module
-                                        {
-                                            tokio::task::spawn_blocking(move || {
-                                                let _ = child.wait();
-                                                let _ = run_pkexec_dkms_restore();
-                                            });
-                                        }
-                                        #[cfg(not(target_os = "linux"))]
-                                        let _ = &mut child;
-
+                                    Ok(()) => {
                                         game.last_played_at = Some(unix_now());
                                         let g = db.lock().await;
                                         let _ = g.upsert_game(&game);
@@ -920,6 +963,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             }
                             ctx.request_repaint();
                         }
+                        #[cfg(target_os = "linux")]
                         BackendCommand::AddCuratedDependency {
                             game_id,
                             runtime_id,
@@ -957,6 +1001,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                             }
                         }
+                        #[cfg(target_os = "linux")]
                         BackendCommand::AddCustomDependency { game_id, path } => {
                             let g = db.lock().await;
                             if let Some(game) = g
@@ -1110,6 +1155,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                             });
                         }
+                        #[cfg(target_os = "linux")]
                         BackendCommand::RemoveDependency { game_id, dep_id } => {
                             let g = db.lock().await;
                             if let Some(game) = g
@@ -1129,6 +1175,28 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 let _ = event_tx
                                     .send(UiEvent::DependenciesLoaded { game_id, deps })
                                     .await;
+                                ctx.request_repaint();
+                            }
+                        }
+                        #[cfg(target_os = "windows")]
+                        BackendCommand::RunRedistributables { game_id } => {
+                            let g = db.lock().await;
+                            let install_dir = g
+                                .list_games()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|x| x.game_id == game_id)
+                                .map(|x| x.install_dir);
+                            drop(g);
+                            if let Some(dir) = install_dir {
+                                let installed =
+                                    tk_platform::windows::redist::scan_and_install_redist(&dir);
+                                let msg = if installed.is_empty() {
+                                    "No _Redist installers found.".to_string()
+                                } else {
+                                    format!("Ran redistributables: {}", installed.join(", "))
+                                };
+                                let _ = event_tx.send(UiEvent::Toast(msg)).await;
                                 ctx.request_repaint();
                             }
                         }
@@ -1196,6 +1264,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 ctx.request_repaint();
                             }
                         }
+                        #[cfg(target_os = "linux")]
                         BackendCommand::UpdateRunner { kind } => {
                             let client = http_client.clone();
                             let runners_dir = paths.runners_dir.clone();
@@ -1244,6 +1313,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 ctx_c.request_repaint();
                             });
                         }
+                        #[cfg(target_os = "linux")]
                         BackendCommand::RollbackRunner { kind } => {
                             let g = db.lock().await;
                             let mut runners = g.list_runners().unwrap_or_default();
@@ -1807,21 +1877,27 @@ async fn run_install_pipeline(
         }
     }
 
-    job.stage = InstallStage::PreparingPrefix;
-    job.progress = 0.78;
-    job.status_text = "Preparing CoW Wine/Proton prefix".to_string();
-    job.updated_at = unix_now();
-    update_job(&job, &db, &tx, &ctx).await;
-
     let game_id = format!("game-{}", unix_now());
-    let prefix_dir = paths.prefixes_dir.join(&game_id);
-    if let Err(e) = prepare_prefix(&paths.base_template_dir, &prefix_dir) {
-        job.stage = InstallStage::Failed;
-        job.error_message = Some(e.to_string());
-        job.status_text = format!("Prefix preparation failed: {e}");
+    #[cfg(target_os = "linux")]
+    let prefix_dir = {
+        job.stage = InstallStage::PreparingPrefix;
+        job.progress = 0.78;
+        job.status_text = "Preparing CoW Wine/Proton prefix".to_string();
+        job.updated_at = unix_now();
         update_job(&job, &db, &tx, &ctx).await;
-        return;
-    }
+
+        let dir = paths.prefixes_dir.join(&game_id);
+        if let Err(e) = prepare_prefix(&paths.base_template_dir, &dir) {
+            job.stage = InstallStage::Failed;
+            job.error_message = Some(e.to_string());
+            job.status_text = format!("Prefix preparation failed: {e}");
+            update_job(&job, &db, &tx, &ctx).await;
+            return;
+        }
+        dir
+    };
+    #[cfg(not(target_os = "linux"))]
+    let prefix_dir = PathBuf::new();
 
     job.stage = InstallStage::UnpackingRepack;
     job.progress = 0.85;
@@ -1846,13 +1922,26 @@ async fn run_install_pipeline(
             ge_dir.as_deref(),
             job.ram_cap_mb,
         );
-        if let Err(e) = std::process::Command::new(&plan.program)
+        #[cfg(target_os = "windows")]
+        let setup_res = tk_platform::windows::process::spawn_win32_process(
+            &PathBuf::from(&plan.program),
+            &plan.args,
+            &plan.working_dir,
+            &plan.envs,
+            true,
+            true,
+        )
+        .map(|_| ());
+        #[cfg(not(target_os = "windows"))]
+        let setup_res = std::process::Command::new(&plan.program)
             .args(&plan.args)
             .envs(plan.envs)
             .current_dir(&plan.working_dir)
             .status()
-            && e.raw_os_error() == Some(225)
-        {
+            .map(|_| ())
+            .map_err(|e| tk_platform::PlatformError::CommandFailed(e.to_string()));
+        if let Err(e) = setup_res {
+            let _ = e;
             let alerts = DefenderManager::query_quarantine_alerts(&[
                 job.staging_dir.as_path(),
                 job.install_dir.as_path(),
@@ -1888,6 +1977,12 @@ async fn run_install_pipeline(
         None => (job.install_dir.join("game.exe"), None),
     };
 
+    #[cfg(target_os = "windows")]
+    {
+        let _ = tk_platform::windows::redist::scan_and_install_redist(&job.install_dir);
+    }
+
+    #[cfg(target_os = "linux")]
     if let Some(ref meta) = pe_meta {
         for rt in &meta.detected_runtimes {
             let overrides = match rt {
@@ -1935,6 +2030,7 @@ async fn run_install_pipeline(
         .ok()
         .flatten();
 
+    #[cfg(target_os = "linux")]
     let cachy_runner_id = {
         let g = db.lock().await;
         g.list_runners()
@@ -1944,13 +2040,25 @@ async fn run_install_pipeline(
             .map(|r| r.runner_id)
             .unwrap_or_else(|| "Proton-CachyOS".to_string())
     };
+    #[cfg(not(target_os = "linux"))]
+    let cachy_runner_id = "Native".to_string();
 
     let final_title = steam_art
         .as_ref()
         .map(|a| a.name.clone())
         .unwrap_or_else(|| job.title.clone());
     let steam_app_id = steam_art.as_ref().map(|a| a.app_id);
-    let linuwux_rep = detect_and_patch_linuwux(&job.install_dir, &final_title, steam_app_id);
+    #[cfg(target_os = "linux")]
+    let linuwux_config = {
+        let linuwux_rep = detect_and_patch_linuwux(&job.install_dir, &final_title, steam_app_id);
+        LinuwuxConfig {
+            enabled: linuwux_rep.detected,
+            proton_avx: linuwux_rep.detected && linuwux_rep.is_ac_mirage,
+            ..Default::default()
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let linuwux_config = LinuwuxConfig::default();
 
     let game = GameEntry {
         game_id,
@@ -1962,7 +2070,11 @@ async fn run_install_pipeline(
         cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
         hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
         runner_id: cachy_runner_id,
-        fsr4_mode: Fsr4Mode::Rdna4,
+        fsr4_mode: if cfg!(target_os = "linux") {
+            Fsr4Mode::Rdna4
+        } else {
+            Fsr4Mode::Off
+        },
         fsr4_indicator: false,
         mlfg_upgrade: false,
         gamescope_enabled: false,
@@ -1980,11 +2092,7 @@ async fn run_install_pipeline(
         ld_preload: None,
         ld_library_path: None,
         lutris_slug: None,
-        linuwux_config: LinuwuxConfig {
-            enabled: linuwux_rep.detected,
-            proton_avx: linuwux_rep.detected && linuwux_rep.is_ac_mirage,
-            ..Default::default()
-        },
+        linuwux_config,
     };
 
     {

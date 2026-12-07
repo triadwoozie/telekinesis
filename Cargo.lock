@@ -6245,6 +6245,7 @@ name = "tk-core"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "image",
  "md-5",
  "pelite",
  "reflink-copy",

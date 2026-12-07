@@ -4,6 +4,7 @@ pub mod defender_scope;
 pub mod detect;
 pub mod error;
 pub mod hash;
+#[cfg(target_os = "linux")]
 pub mod linuwux;
 #[cfg(target_os = "linux")]
 pub mod lutris;

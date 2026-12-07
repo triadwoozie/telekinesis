@@ -1,6 +1,7 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
 use crate::theme;
+#[cfg(target_os = "linux")]
 use crate::widgets;
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
@@ -268,82 +269,79 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 "Caps unarc.dll memory usage to prevent out-of-memory errors during unpacking.",
                             );
 
-                            // 3. GAMEPLAY PROTON CHANNEL
-                            section_label(ui, "GAMEPLAY PROTON CHANNEL");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                if selectable_option_tile(
+                            #[cfg(target_os = "linux")]
+                            {
+                                // 3. GAMEPLAY PROTON CHANNEL
+                                section_label(ui, "GAMEPLAY PROTON CHANNEL");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if selectable_option_tile(
+                                        ui,
+                                        col_w,
+                                        "Proton-CachyOS",
+                                        "Latest SLR build with FSR 4",
+                                        app.settings_proton_cachyos,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.settings_proton_cachyos = true;
+                                    }
+                                    if selectable_option_tile(
+                                        ui,
+                                        col_w,
+                                        "GE-Proton10-26",
+                                        "Pinned installer runtime",
+                                        !app.settings_proton_cachyos,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.settings_proton_cachyos = false;
+                                    }
+                                });
+                                helper_caption(
                                     ui,
-                                    col_w,
-                                    "Proton-CachyOS",
-                                    "Latest SLR build with FSR 4",
-                                    app.settings_proton_cachyos,
-                                )
-                                .clicked()
-                                {
-                                    app.settings_proton_cachyos = true;
-                                }
-                                if selectable_option_tile(
-                                    ui,
-                                    col_w,
-                                    "GE-Proton10-26",
-                                    "Pinned installer runtime",
-                                    !app.settings_proton_cachyos,
-                                )
-                                .clicked()
-                                {
-                                    app.settings_proton_cachyos = false;
-                                }
-                            });
-                            helper_caption(
-                                ui,
-                                "Default Proton runtime used for newly installed Windows games on Linux.",
-                            );
+                                    "Default Proton runtime used for newly installed Windows games on Linux.",
+                                );
 
-                            // 4. DEFAULT UPSCALING & OVERLAYS
-                            section_label(ui, "DEFAULT UPSCALING & OVERLAYS");
-                            for (label, value) in [
-                                ("FSR 4 Upgrade", &mut app.settings_default_fsr4),
-                                ("MangoHud", &mut app.settings_default_mangohud),
-                                ("Gamescope", &mut app.settings_default_gamescope),
-                            ] {
-                                ui.allocate_ui_with_layout(
-                                    vec2(content_w, 32.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        widgets::toggle_switch(ui, value, label);
-                                    },
+                                // 4. DEFAULT UPSCALING & OVERLAYS
+                                section_label(ui, "DEFAULT UPSCALING & OVERLAYS");
+                                for (label, value) in [
+                                    ("FSR 4 Upgrade", &mut app.settings_default_fsr4),
+                                    ("MangoHud", &mut app.settings_default_mangohud),
+                                    ("Gamescope", &mut app.settings_default_gamescope),
+                                ] {
+                                    ui.allocate_ui_with_layout(
+                                        vec2(content_w, 32.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            widgets::toggle_switch(ui, value, label);
+                                        },
+                                    );
+                                }
+                                helper_caption(
+                                    ui,
+                                    "Default GPU upscaling and performance overlay flags for new prefixes.",
+                                );
+
+                                // 5. PREFIX & DESKTOP INTEGRATION
+                                section_label(ui, "PREFIX & DESKTOP INTEGRATION");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if outline_pill_button(ui, "Open Template Prefix").clicked() {
+                                        let _ = std::process::Command::new("xdg-open")
+                                            .arg(&app.prefix_stats.prefixes_and_runners_dir)
+                                            .spawn();
+                                    }
+                                    if outline_pill_button(ui, "Add Desktop Entry").clicked() {
+                                        app.toast_text =
+                                            Some("Desktop entry integration synced.".to_string());
+                                    }
+                                });
+                                helper_caption(
+                                    ui,
+                                    "Manage the shared CoW base template prefix and desktop launcher shortcuts.",
                                 );
                             }
-                            helper_caption(
-                                ui,
-                                "Default GPU upscaling and performance overlay flags for new prefixes.",
-                            );
-
-                            // 5. PREFIX & DESKTOP INTEGRATION
-                            section_label(ui, "PREFIX & DESKTOP INTEGRATION");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                if outline_pill_button(ui, "Open Template Prefix").clicked() {
-                                    let _ = std::process::Command::new(
-                                        if cfg!(target_os = "windows") {
-                                            "explorer"
-                                        } else {
-                                            "xdg-open"
-                                        },
-                                    )
-                                    .arg(&app.prefix_stats.prefixes_and_runners_dir)
-                                    .spawn();
-                                }
-                                if outline_pill_button(ui, "Add Desktop Entry").clicked() {
-                                    app.toast_text =
-                                        Some("Desktop entry integration synced.".to_string());
-                                }
-                            });
-                            helper_caption(
-                                ui,
-                                "Manage the shared CoW base template prefix and desktop launcher shortcuts.",
-                            );
 
                             // 5b. LIBRARY & IMPORTS (Linux Lutris Importer)
                             #[cfg(target_os = "linux")]

@@ -5,6 +5,9 @@ use eframe::egui::{
     self, Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
     vec2,
 };
+#[cfg(not(target_os = "linux"))]
+use tk_core::GamePlatform;
+#[cfg(target_os = "linux")]
 use tk_core::{Fsr4Mode, GamePlatform};
 
 pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &mut Ui) {
@@ -123,6 +126,7 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         }
     }
 
+    #[cfg(target_os = "linux")]
     if game.platform == GamePlatform::WindowsProton {
         ui.add_space(10.0);
         section_card(ui, |ui| {
@@ -186,65 +190,104 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         });
     }
 
-    ui.add_space(10.0);
-    section_card(ui, |ui| {
-        ui.label(
-            RichText::new("GAMESCOPE & MANGOHUD")
-                .size(11.0)
-                .strong()
-                .color(theme::TEXT_FAINT),
-        );
-        ui.add_space(6.0);
-        let mut changed = false;
-        if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope").clicked() {
-            changed = true;
-        }
-        if game.gamescope_enabled
-            && ui
+    #[cfg(target_os = "linux")]
+    {
+        ui.add_space(10.0);
+        section_card(ui, |ui| {
+            ui.label(
+                RichText::new("GAMESCOPE & MANGOHUD")
+                    .size(11.0)
+                    .strong()
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+            let mut changed = false;
+            if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope").clicked() {
+                changed = true;
+            }
+            if game.gamescope_enabled
+                && ui
+                    .add_sized(
+                        vec2(ui.available_width(), 28.0),
+                        egui::TextEdit::singleline(&mut game.gamescope_args),
+                    )
+                    .changed()
+            {
+                changed = true;
+            }
+            if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked() {
+                changed = true;
+            }
+            if widgets::toggle_switch(ui, &mut game.gamemode_enabled, "GameMode").clicked() {
+                changed = true;
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Launch Arguments")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            );
+            if ui
                 .add_sized(
                     vec2(ui.available_width(), 28.0),
-                    egui::TextEdit::singleline(&mut game.gamescope_args),
+                    egui::TextEdit::singleline(&mut game.launch_args).hint_text("--arg1 --arg2"),
                 )
                 .changed()
-        {
-            changed = true;
-        }
-        if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked() {
-            changed = true;
-        }
-        if widgets::toggle_switch(ui, &mut game.gamemode_enabled, "GameMode").clicked() {
-            changed = true;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Launch Arguments")
-                .size(11.5)
-                .color(theme::TEXT_MUTED),
-        );
-        if ui
-            .add_sized(
-                vec2(ui.available_width(), 28.0),
-                egui::TextEdit::singleline(&mut game.launch_args).hint_text("--arg1 --arg2"),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-        if !game.env_vars.is_empty() {
+            {
+                changed = true;
+            }
+            if !game.env_vars.is_empty() {
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("Environment Variables: {}", game.env_vars.len()))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+            }
+            if changed {
+                app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+            }
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        ui.add_space(10.0);
+        section_card(ui, |ui| {
+            ui.label(
+                RichText::new("LAUNCH ARGUMENTS & WORKING DIRECTORY")
+                    .size(11.0)
+                    .strong()
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+            let mut changed = false;
+            if ui
+                .add_sized(
+                    vec2(ui.available_width(), 28.0),
+                    egui::TextEdit::singleline(&mut game.launch_args).hint_text("--arg1 --arg2"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
             ui.add_space(4.0);
             ui.add(
                 Label::new(
-                    RichText::new(format!("Environment Variables: {}", game.env_vars.len()))
+                    RichText::new(format!("Working Dir: {}", game.install_dir.display()))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                 )
                 .truncate(),
             );
-        }
-        if changed {
-            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
-        }
-    });
+            if changed {
+                app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+            }
+        });
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -483,6 +526,7 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         });
     }
 
+    #[cfg(target_os = "linux")]
     if game.platform == GamePlatform::WindowsProton {
         ui.add_space(10.0);
         let deps = app
@@ -514,6 +558,35 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         });
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        ui.add_space(10.0);
+        section_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("REDISTRIBUTABLES")
+                            .size(11.0)
+                            .strong()
+                            .color(theme::TEXT_FAINT),
+                    );
+                    ui.label(
+                        RichText::new("VC++ / DirectX / MSI")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::secondary_button(ui, None, "Run _Redist", None, 26.0).clicked() {
+                        app.send_cmd(BackendCommand::RunRedistributables {
+                            game_id: game.game_id.clone(),
+                        });
+                    }
+                });
+            });
+        });
+    }
+
     ui.add_space(10.0);
     let snaps = app
         .snaps_cache
@@ -524,7 +597,7 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new("SNAPSHOTS")
+                    RichText::new("BUILD SNAPSHOTS")
                         .size(11.0)
                         .strong()
                         .color(theme::TEXT_FAINT),

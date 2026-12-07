@@ -214,6 +214,7 @@ fn sqlite_persistence_round_trips() {
     assert!(db.list_dependencies("game-1").unwrap().is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn elf_header_and_native_binary_detection_filter_shared_libs() {
     use tk_core::detect::{detect_primary_executable, has_elf_magic};
@@ -239,6 +240,7 @@ fn elf_header_and_native_binary_detection_filter_shared_libs() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 #[test]
 fn lutris_importer_parses_yaml_and_pga_db_and_ignores_runners() {
@@ -413,6 +415,7 @@ fn defender_prompt_defaults_and_path_scope_validation() {
     assert!(validate_defender_exclusion_path(&valid_stage, &allowed).is_ok());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn linuwux_ini_patcher_and_mirage_detection() {
     use tk_core::linuwux::{
@@ -443,6 +446,7 @@ fn linuwux_ini_patcher_and_mirage_detection() {
     assert!(updated.contains("autoload=false"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn lutris_discovery_handles_null_installed_custom_runners_hidden_and_standalone_yaml() {
     use rusqlite::Connection;
@@ -513,6 +517,7 @@ fn lutris_discovery_handles_null_installed_custom_runners_hidden_and_standalone_
     assert!(!report.checked_paths.is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn lutris_cover_priority_prefers_coverart_over_banners() {
     use rusqlite::Connection;

@@ -17,10 +17,13 @@ use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_b
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{LutrisDiscoveredGame, PrefixImportMode};
 use tk_core::{
-    AppPaths, DefenderExclusionRecord, DriveSpaceInfo, GameEntry, GamePlatform, GameSnapshot,
-    InstallJob, InstallStage, PrefixDependency, RamCapMode, RunnerEntry, RunnerKind, Settings,
+    AppPaths, DefenderExclusionRecord, DriveSpaceInfo, GameEntry, GameSnapshot, InstallJob,
+    InstallStage, PrefixDependency, RamCapMode, RunnerEntry, Settings,
 };
+#[cfg(target_os = "linux")]
+use tk_core::{GamePlatform, RunnerKind};
 use tk_platform::defender::{DefenderComputerStatus, DefenderStatus, QuarantineAlert};
+#[cfg(target_os = "linux")]
 use tk_platform::deps::curated_runtimes;
 #[cfg(target_os = "linux")]
 use tk_platform::linux::cpuid_audit::CpuidAuditReport;
@@ -95,11 +98,16 @@ pub struct TelekinesisApp {
     default_install_buf: String,
     max_dl_mbps_buf: f32,
     max_ul_mbps_buf: f32,
+    #[cfg(target_os = "linux")]
     pub(crate) settings_proton_cachyos: bool,
+    #[cfg(target_os = "linux")]
     pub(crate) settings_default_fsr4: bool,
+    #[cfg(target_os = "linux")]
     pub(crate) settings_default_mangohud: bool,
+    #[cfg(target_os = "linux")]
     pub(crate) settings_default_gamescope: bool,
     #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
     pub(crate) settings_defender_auto: bool,
     #[cfg(target_os = "linux")]
     lutris_modal: Option<LutrisImportModalState>,
@@ -200,9 +208,13 @@ impl TelekinesisApp {
             default_install_buf,
             max_dl_mbps_buf: 0.0,
             max_ul_mbps_buf: 0.0,
+            #[cfg(target_os = "linux")]
             settings_proton_cachyos: true,
+            #[cfg(target_os = "linux")]
             settings_default_fsr4: true,
+            #[cfg(target_os = "linux")]
             settings_default_mangohud: false,
+            #[cfg(target_os = "linux")]
             settings_default_gamescope: false,
             #[cfg(target_os = "windows")]
             settings_defender_auto: true,
@@ -1235,46 +1247,97 @@ impl TelekinesisApp {
                                         }
                                     }
 
-                                    ui.add_space(14.0);
-                                    ui.label(
-                                        RichText::new("DUAL-PROTON RUNNER MANAGER")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(theme::TEXT_FAINT),
-                                    );
-                                    ui.add_space(8.0);
-                                    self.render_runner_cards(ui, col_w);
+                                    #[cfg(target_os = "linux")]
+                                    {
+                                        ui.add_space(14.0);
+                                        ui.label(
+                                            RichText::new("DUAL-PROTON RUNNER MANAGER")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                        ui.add_space(8.0);
+                                        self.render_runner_cards(ui, col_w);
 
-                                    ui.add_space(14.0);
-                                    Frame::new()
-                                        .fill(theme::CARD_BG)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(theme::RADIUS_CARD)
-                                        .inner_margin(Margin::same(18))
-                                        .show(ui, |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.set_width((col_w - 36.0).max(200.0));
-                                                ui.label(
-                                                    RichText::new("Prefix Storage Deduplication")
-                                                        .size(theme::FONT_SECTION)
-                                                        .strong()
-                                                        .color(theme::TEXT_SECTION),
-                                                );
-                                                ui.add_space(4.0);
-                                                let delta_sum: u64 =
-                                                    self.prefix_stats.per_game_bytes.values().sum();
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "_base_template: {} · {} active prefixes ({} total)",
-                                                        format_bytes(self.prefix_stats.base_template_bytes),
-                                                        self.prefix_stats.per_game_bytes.len(),
-                                                        format_bytes(delta_sum)
-                                                    ))
-                                                    .size(theme::FONT_BODY)
-                                                    .color(theme::TEXT_MUTED),
-                                                );
+                                        ui.add_space(14.0);
+                                        Frame::new()
+                                            .fill(theme::CARD_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(theme::RADIUS_CARD)
+                                            .inner_margin(Margin::same(18))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width((col_w - 36.0).max(200.0));
+                                                    ui.label(
+                                                        RichText::new("Prefix Storage Deduplication")
+                                                            .size(theme::FONT_SECTION)
+                                                            .strong()
+                                                            .color(theme::TEXT_SECTION),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    let delta_sum: u64 = self
+                                                        .prefix_stats
+                                                        .per_game_bytes
+                                                        .values()
+                                                        .sum();
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "_base_template: {} · {} active prefixes ({} total)",
+                                                            format_bytes(
+                                                                self.prefix_stats
+                                                                    .base_template_bytes
+                                                            ),
+                                                            self.prefix_stats.per_game_bytes.len(),
+                                                            format_bytes(delta_sum)
+                                                        ))
+                                                        .size(theme::FONT_BODY)
+                                                        .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
                                             });
-                                        });
+                                    }
+                                    #[cfg(target_os = "windows")]
+                                    {
+                                        ui.add_space(14.0);
+                                        ui.label(
+                                            RichText::new("WINDOWS DEFENDER PROTECTION SUMMARY")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                        ui.add_space(8.0);
+                                        Frame::new()
+                                            .fill(theme::CARD_BG)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(theme::RADIUS_CARD)
+                                            .inner_margin(Margin::same(18))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width((col_w - 36.0).max(200.0));
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "Real-Time Protection: {} · Managed Exclusions: {}",
+                                                            if self.defender_status.real_time_protection_enabled {
+                                                                "Active"
+                                                            } else {
+                                                                "Off"
+                                                            },
+                                                            self.defender_exclusions.len()
+                                                        ))
+                                                        .size(theme::FONT_BODY)
+                                                        .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "Exclusions are scoped only to Telekinesis staging and game folders.",
+                                                        )
+                                                        .size(theme::FONT_CAPTION)
+                                                        .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
+                                            });
+                                    }
                                 });
                             },
                         );
@@ -1656,6 +1719,7 @@ impl TelekinesisApp {
             });
     }
 
+    #[cfg(target_os = "linux")]
     fn render_runner_cards(&self, ui: &mut Ui, width: f32) {
         for (kind, desc) in [
             (
@@ -2073,6 +2137,7 @@ impl TelekinesisApp {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn render_deps_modal(&mut self, ctx: &egui::Context) {
         let Some(game_id) = self.deps_modal_game_id.clone() else {
             return;
@@ -2656,6 +2721,7 @@ impl eframe::App for TelekinesisApp {
             });
 
         self.render_preflight_modal(&ctx);
+        #[cfg(target_os = "linux")]
         self.render_deps_modal(&ctx);
         #[cfg(target_os = "linux")]
         self.render_lutris_modal(&ctx);

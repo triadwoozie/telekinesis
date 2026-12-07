@@ -49,6 +49,7 @@ fn is_executable_unix(meta: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
 fn is_executable_unix(_meta: &std::fs::Metadata) -> bool {
     false
 }

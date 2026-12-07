@@ -1,0 +1,128 @@
+use crate::error::PlatformError;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+};
+use windows::core::{PCWSTR, PWSTR};
+
+fn to_wide_null(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn quote_win32_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.contains([' ', '\t', '"']) {
+        let mut out = String::from("\"");
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            } else {
+                out.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+        out.push_str(&"\\".repeat(backslashes * 2));
+        out.push('"');
+        out
+    } else {
+        arg.to_string()
+    }
+}
+
+fn build_env_block(envs: &[(String, String)]) -> Option<Vec<u16>> {
+    if envs.is_empty() {
+        return None;
+    }
+    let mut merged: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    for (k, v) in envs {
+        merged.insert(k.clone(), v.clone());
+    }
+    let mut block = Vec::new();
+    for (k, v) in merged {
+        let entry = format!("{k}={v}");
+        block.extend(OsStr::new(&entry).encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    Some(block)
+}
+
+/// Spawns a Windows process directly via Win32 `CreateProcessW`.
+/// When `wait` is true, waits for completion and returns an error on non-zero exit code;
+/// otherwise returns the spawned process ID immediately.
+pub fn spawn_win32_process(
+    program: &Path,
+    args: &[String],
+    working_dir: &Path,
+    envs: &[(String, String)],
+    wait: bool,
+    hide_window: bool,
+) -> Result<u32, PlatformError> {
+    let mut cmd_parts = vec![quote_win32_arg(&program.to_string_lossy())];
+    for a in args {
+        cmd_parts.push(quote_win32_arg(a));
+    }
+    let cmd_line = cmd_parts.join(" ");
+    let mut cmd_wide = to_wide_null(OsStr::new(&cmd_line));
+    let dir_wide = to_wide_null(working_dir.as_os_str());
+    let env_block = build_env_block(envs);
+
+    let mut flags = PROCESS_CREATION_FLAGS(0);
+    if hide_window {
+        flags |= CREATE_NO_WINDOW;
+    }
+    if env_block.is_some() {
+        flags |= CREATE_UNICODE_ENVIRONMENT;
+    }
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            false,
+            flags,
+            env_block.as_ref().map(|b| b.as_ptr() as *const _),
+            PCWSTR(dir_wide.as_ptr()),
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| PlatformError::CommandFailed(format!("CreateProcessW failed: {e}")))?;
+
+        let pid = pi.dwProcessId;
+        let _ = CloseHandle(pi.hThread);
+
+        if wait {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            let mut exit_code = 0u32;
+            let _ = GetExitCodeProcess(pi.hProcess, &mut exit_code);
+            let _ = CloseHandle(pi.hProcess);
+            if exit_code != 0 {
+                return Err(PlatformError::CommandFailed(format!(
+                    "{} exited with code {exit_code}",
+                    program.display()
+                )));
+            }
+        } else {
+            let _ = CloseHandle(pi.hProcess);
+        }
+
+        Ok(pid)
+    }
+}
