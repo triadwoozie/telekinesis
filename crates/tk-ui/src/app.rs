@@ -1,3 +1,4 @@
+use crate::art_cache::{ArtCache, ArtKind};
 use crate::backend::{BackendCommand, BackendHandle, PrefixStats, UiEvent, spawn_backend};
 use crate::view_model::{
     InspectorTab, LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy,
@@ -49,8 +50,8 @@ pub struct LutrisImportModalState {
 pub struct TelekinesisApp {
     backend: BackendHandle,
     nav: NavHistory,
-    right_dock_open: bool,
-    inspector_tab: InspectorTab,
+    pub(crate) right_dock_open: bool,
+    pub(crate) inspector_tab: InspectorTab,
 
     category: LibraryCategory,
     view_mode: ViewMode,
@@ -68,10 +69,10 @@ pub struct TelekinesisApp {
     jobs: Vec<InstallJob>,
     runners: Vec<RunnerEntry>,
     drives: Vec<DriveSpaceInfo>,
-    running_ids: HashSet<String>,
+    pub(crate) running_ids: HashSet<String>,
     pub(crate) prefix_stats: PrefixStats,
 
-    inspector_game_id: Option<String>,
+    pub(crate) inspector_game_id: Option<String>,
     deps_cache: HashMap<String, Vec<PrefixDependency>>,
     snaps_cache: HashMap<String, Vec<GameSnapshot>>,
     defender_cache: HashMap<String, DefenderStatus>,
@@ -89,8 +90,7 @@ pub struct TelekinesisApp {
     avail_ram_mb: u64,
     cpu_usage_pct: f32,
 
-    cover_textures: HashMap<String, egui::TextureHandle>,
-    hero_textures: HashMap<String, egui::TextureHandle>,
+    art_cache: ArtCache,
     pub(crate) toast_text: Option<String>,
     pub(crate) preferred_lang_buf: String,
     default_install_buf: String,
@@ -195,8 +195,7 @@ impl TelekinesisApp {
             total_ram_mb: 0,
             avail_ram_mb: 0,
             cpu_usage_pct: 0.0,
-            cover_textures: HashMap::new(),
-            hero_textures: HashMap::new(),
+            art_cache: ArtCache::new(),
             toast_text: None,
             preferred_lang_buf,
             default_install_buf,
@@ -412,19 +411,19 @@ impl TelekinesisApp {
         ctx.request_repaint();
     }
 
-    fn load_cover_texture(
+    pub(crate) fn load_cover_texture(
         &mut self,
         ctx: &egui::Context,
         game: &GameEntry,
     ) -> Option<egui::TextureHandle> {
-        if let Some(tex) = self.cover_textures.get(&game.game_id) {
-            return Some(tex.clone());
-        }
         let path = game.cover_path.as_ref()?;
-        let tex = load_image_texture(ctx, &format!("cover-{}", game.game_id), path)?;
-        self.cover_textures
-            .insert(game.game_id.clone(), tex.clone());
-        Some(tex)
+        self.art_cache.get_or_request(
+            &self.backend.rt_handle,
+            ctx,
+            &game.game_id,
+            ArtKind::Cover,
+            path,
+        )
     }
 
     fn load_hero_texture(
@@ -432,13 +431,14 @@ impl TelekinesisApp {
         ctx: &egui::Context,
         game: &GameEntry,
     ) -> Option<egui::TextureHandle> {
-        if let Some(tex) = self.hero_textures.get(&game.game_id) {
-            return Some(tex.clone());
-        }
         let path = game.hero_path.as_ref()?;
-        let tex = load_image_texture(ctx, &format!("hero-{}", game.game_id), path)?;
-        self.hero_textures.insert(game.game_id.clone(), tex.clone());
-        Some(tex)
+        self.art_cache.get_or_request(
+            &self.backend.rt_handle,
+            ctx,
+            &game.game_id,
+            ArtKind::Hero,
+            path,
+        )
     }
 
     /// Top Navigation Bar (54px height, Longshot v1.3.1 stacked icon-above-label tabs).
@@ -490,6 +490,23 @@ impl TelekinesisApp {
 
                 // Center: 4 equal 84x48px stacked nav tabs centered on (header_rect.center().x, mid_y)
                 ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect), |ui| {
+                    let active_idx = match self.nav.current() {
+                        NavRoute::Library => 0,
+                        NavRoute::Downloads => 1,
+                        NavRoute::RunnersAndPrefixes => 2,
+                        NavRoute::Settings => 3,
+                    };
+                    let target_x = center_rect.min.x + active_idx as f32 * (84.0 + 8.0);
+                    let nav_x =
+                        ctx.animate_value_with_time(egui::Id::new("nav_pill_x"), target_x, 0.15);
+                    let pill_rect =
+                        Rect::from_min_size(pos2(nav_x, center_rect.min.y), vec2(84.0, 48.0));
+                    ui.painter().rect_filled(
+                        pill_rect,
+                        CornerRadius::same(10),
+                        Color32::from_rgb(0x28, 0x22, 0x1c),
+                    );
+
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         for (route, glyph, label) in [
@@ -1260,9 +1277,14 @@ impl TelekinesisApp {
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.label(RichText::new(&j.title).strong().size(theme::FONT_BODY));
+                            let anim_prog = ui.ctx().animate_value_with_time(
+                                egui::Id::new(("act_prog", &j.job_id)),
+                                j.progress,
+                                0.14,
+                            );
                             widgets::progress_bar(
                                 ui,
-                                j.progress,
+                                anim_prog,
                                 ui.available_width(),
                                 4.0,
                                 theme::ACCENT_PRIMARY,
@@ -1396,13 +1418,9 @@ impl TelekinesisApp {
 
                             ScrollArea::vertical().show(ui, |ui| match self.view_mode {
                                 ViewMode::Grid => {
-                                    let cols = 6usize;
-                                    let gutter = 14.0;
                                     let avail = ui.available_width();
-                                    let card_w = ((avail - gutter * (cols as f32 - 1.0))
-                                        / cols as f32)
-                                        .max(110.0);
-                                    let cover_h = card_w * 1.5;
+                                    let metrics =
+                                        crate::views::library::compute_poster_grid_metrics(avail);
 
                                     let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
                                         installing.into_iter().map(|j| (None, Some(j))).collect();
@@ -1410,16 +1428,21 @@ impl TelekinesisApp {
                                         filtered_games.into_iter().map(|g| (Some(g), None)),
                                     );
 
-                                    for row in items.chunks(cols) {
+                                    for row in items.chunks(metrics.cols) {
                                         ui.horizontal_top(|ui| {
-                                            ui.spacing_mut().item_spacing.x = gutter;
+                                            ui.spacing_mut().item_spacing.x = metrics.gutter;
                                             for (g_opt, j_opt) in row {
                                                 if let Some(g) = g_opt {
-                                                    self.render_cover_card(
-                                                        ctx, ui, g, card_w, cover_h,
+                                                    crate::views::library::render_cover_card(
+                                                        self, ctx, ui, g, metrics,
                                                     );
                                                 } else if let Some(j) = j_opt {
-                                                    render_installing_card(ui, j, card_w, cover_h);
+                                                    render_installing_card(
+                                                        ui,
+                                                        j,
+                                                        metrics.cover_w,
+                                                        metrics.cover_h,
+                                                    );
                                                 }
                                             }
                                         });
@@ -1679,140 +1702,6 @@ impl TelekinesisApp {
                         });
                     });
                 });
-        });
-    }
-
-    fn render_cover_card(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut Ui,
-        game: &GameEntry,
-        width: f32,
-        cover_h: f32,
-    ) {
-        let cover_tex = self.load_cover_texture(ctx, game);
-        let is_selected = self.inspector_game_id.as_deref() == Some(&game.game_id);
-        let is_running = self.running_ids.contains(&game.game_id);
-
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, cover_h), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(rect, theme::RADIUS_COVER, theme::CARD_BG);
-
-            if let Some(tex) = cover_tex {
-                p.image(
-                    tex.id(),
-                    rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                p.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    &game.title,
-                    theme::body_font(),
-                    theme::TEXT_BODY,
-                );
-            }
-
-            let border = if resp.hovered() || is_selected {
-                theme::ACCENT_TELEMETRY
-            } else {
-                theme::BORDER
-            };
-            p.rect_stroke(
-                rect,
-                theme::RADIUS_COVER,
-                Stroke::new(1.0_f32, border),
-                StrokeKind::Inside,
-            );
-
-            if resp.hovered() || is_running {
-                let bar = Rect::from_min_max(
-                    pos2(rect.min.x + 1.0, rect.max.y - 38.0),
-                    pos2(rect.max.x - 1.0, rect.max.y - 1.0),
-                );
-                p.rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(195));
-
-                let play_rect = Rect::from_min_size(
-                    pos2(bar.min.x + 8.0, bar.center().y - 11.0),
-                    vec2(58.0, 22.0),
-                );
-                let play_resp = ui.interact(
-                    play_rect,
-                    ui.id().with(("card_play", &game.game_id)),
-                    Sense::click(),
-                );
-                ui.painter().rect_filled(
-                    play_rect,
-                    theme::RADIUS_CONTROL,
-                    if play_resp.hovered() {
-                        theme::ACCENT_PRIMARY_HOVER
-                    } else {
-                        theme::ACCENT_PRIMARY
-                    },
-                );
-                ui.painter().text(
-                    play_rect.center(),
-                    Align2::CENTER_CENTER,
-                    if is_running { "Running" } else { "Play" },
-                    theme::caption_font(),
-                    theme::TEXT_PRIMARY,
-                );
-                if play_resp.clicked() && !is_running {
-                    self.send_cmd(BackendCommand::LaunchGame {
-                        game_id: game.game_id.clone(),
-                    });
-                }
-
-                if game.fsr4_mode != Fsr4Mode::Off {
-                    let pill = Rect::from_min_size(
-                        pos2(bar.max.x - 48.0, bar.center().y - 9.0),
-                        vec2(42.0, 18.0),
-                    );
-                    ui.painter()
-                        .rect_filled(pill, theme::RADIUS_PILL, theme::CONTROL_BG);
-                    ui.painter().text(
-                        pill.center(),
-                        Align2::CENTER_CENTER,
-                        "FSR 4",
-                        FontId::proportional(10.0),
-                        theme::ACCENT_TELEMETRY,
-                    );
-                }
-            }
-
-            if resp.clicked() {
-                self.inspector_game_id = Some(game.game_id.clone());
-                self.right_dock_open = true;
-                self.inspector_tab = InspectorTab::Inspector;
-                self.send_cmd(BackendCommand::LoadGameDetails {
-                    game_id: game.game_id.clone(),
-                });
-            }
-
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(&game.title)
-                    .size(theme::FONT_BODY)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(if is_running {
-                    "Running"
-                } else {
-                    game.runner_id.as_str()
-                })
-                .size(theme::FONT_CAPTION)
-                .color(if is_running {
-                    theme::STATUS_OK
-                } else {
-                    theme::TEXT_MUTED
-                }),
-            );
         });
     }
 
@@ -2213,9 +2102,14 @@ impl TelekinesisApp {
                                             .size(theme::FONT_CAPTION)
                                             .color(theme::TEXT_BODY),
                                         );
+                                        let anim_frac = ui.ctx().animate_value_with_time(
+                                            egui::Id::new(("drive_bar", &d.mount_point)),
+                                            frac,
+                                            0.14,
+                                        );
                                         widgets::progress_bar(
                                             ui,
-                                            frac,
+                                            anim_frac,
                                             full_w,
                                             8.0,
                                             theme::ACCENT_TELEMETRY,
@@ -2291,7 +2185,12 @@ impl TelekinesisApp {
                         });
                     });
                     ui.add_space(6.0);
-                    widgets::progress_bar(ui, job.progress, inner_w, 6.0, theme::ACCENT_PRIMARY);
+                    let anim_prog = ui.ctx().animate_value_with_time(
+                        egui::Id::new(("dl_prog", &job.job_id)),
+                        job.progress,
+                        0.14,
+                    );
+                    widgets::progress_bar(ui, anim_prog, inner_w, 6.0, theme::ACCENT_PRIMARY);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(
@@ -3100,11 +2999,12 @@ impl TelekinesisApp {
         let mut trigger_resolve: Option<String> = None;
         let mut trigger_install = false;
 
+        let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
         egui::Window::new("Add FitGirl Repack")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
             .fixed_size(vec2(580.0, 500.0))
             .frame(
                 Frame::new()
@@ -3441,11 +3341,12 @@ impl TelekinesisApp {
             return;
         };
         let mut keep_open = true;
+        let offset_y = modal_backdrop_and_offset(ctx, "deps_modal");
         egui::Window::new("Native Wine Dependency Manager")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
             .fixed_size(vec2(480.0, 380.0))
             .frame(
                 Frame::new()
@@ -3553,11 +3454,12 @@ impl TelekinesisApp {
         let mut close_modal = false;
         let mut import_items: Option<(Vec<LutrisDiscoveredGame>, PrefixImportMode)> = None;
 
+        let offset_y = modal_backdrop_and_offset(ctx, "lutris_modal");
         egui::Window::new("Import from Lutris")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
             .fixed_size(vec2(560.0, 440.0))
             .frame(
                 Frame::new()
@@ -3757,11 +3659,12 @@ impl TelekinesisApp {
         };
         let mut decision: Option<bool> = None;
 
+        let offset_y = modal_backdrop_and_offset(ctx, "defender_consent_modal");
         egui::Window::new("Configure Windows Defender Exclusions?")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
             .fixed_size(vec2(540.0, 360.0))
             .frame(
                 Frame::new()
@@ -3904,11 +3807,12 @@ impl TelekinesisApp {
         let mut close = false;
         let cmd = self.umip_cmd.clone();
 
+        let offset_y = modal_backdrop_and_offset(ctx, "umip_modal");
         egui::Window::new("Disable UMIP in Bootloader")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
             .fixed_size(vec2(520.0, 220.0))
             .frame(
                 Frame::new()
@@ -3980,6 +3884,10 @@ impl eframe::App for TelekinesisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_events();
+        self.art_cache.poll_decoded(&ctx);
+        if !active_jobs(&self.jobs).is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
 
         let rad = CornerRadius::same(theme::WINDOW_RADIUS);
         egui::CentralPanel::default()
@@ -4077,17 +3985,20 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     });
 }
 
-fn load_image_texture(
-    ctx: &egui::Context,
-    id: &str,
-    path: &PathBuf,
-) -> Option<egui::TextureHandle> {
-    let bytes = std::fs::read(path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(id, color_img, egui::TextureOptions::LINEAR))
+fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {
+    let dim_t = ctx.animate_bool_with_time(egui::Id::new((id, "dim")), true, 0.12);
+    let settle_t = ctx.animate_bool_with_time(egui::Id::new((id, "settle")), true, 0.14);
+    let alpha = (0.55 * 255.0 * dim_t).round().clamp(0.0, 255.0) as u8;
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::new((id, "backdrop")),
+    ))
+    .rect_filled(
+        ctx.content_rect(),
+        CornerRadius::ZERO,
+        Color32::from_black_alpha(alpha),
+    );
+    8.0 * (1.0 - settle_t)
 }
 
 fn push_sample(buf: &mut VecDeque<f32>, val: f32) {

@@ -158,9 +158,7 @@ pub fn stacked_nav_tab(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> R
     let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 48.0), Sense::click());
     let p = ui.painter();
 
-    if active {
-        p.rect_filled(rect, CornerRadius::same(10), theme::CONTROL_BG);
-    } else if resp.hovered() {
+    if !active && resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(10), theme::INSET_BG);
     }
 

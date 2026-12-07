@@ -82,6 +82,10 @@ pub async fn resolve_steam_art(
                 "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg",
                 first.id
             ),
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg",
+                first.id
+            ),
         ];
         for url in urls {
             if let Ok(r) = client.get(&url).send().await

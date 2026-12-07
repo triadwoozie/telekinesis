@@ -254,11 +254,13 @@ pub enum UiEvent {
 pub struct BackendHandle {
     pub cmd_tx: mpsc::Sender<BackendCommand>,
     pub event_rx: std::sync::Mutex<mpsc::Receiver<UiEvent>>,
+    pub rt_handle: tokio::runtime::Handle,
 }
 
 pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<BackendCommand>(64);
     let (event_tx, event_rx) = mpsc::channel::<UiEvent>(128);
+    let (rt_tx, rt_rx) = std::sync::mpsc::sync_channel::<tokio::runtime::Handle>(1);
 
     std::thread::Builder::new()
         .name("telekinesis-tokio".to_string())
@@ -267,6 +269,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
+            let _ = rt_tx.send(rt.handle().clone());
 
             rt.block_on(async move {
                 let paths = AppPaths::discover();
@@ -954,50 +957,89 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let tx = event_tx.clone();
                             let ctx_c = ctx.clone();
                             let prefixes_dir = paths.prefixes_dir.clone();
+                            let art_dir = paths.art_dir.clone();
+                            let http_c = http_client.clone();
                             tokio::spawn(async move {
-                                let g = db_c.lock().await;
-                                let cachy_id = g
-                                    .list_runners()
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .find(|r| r.kind == RunnerKind::ProtonCachyOs && r.is_active)
-                                    .map(|r| r.runner_id)
-                                    .unwrap_or_else(|| "Proton-CachyOS".to_string());
+                                let mut imported_entries = Vec::new();
+                                {
+                                    let g = db_c.lock().await;
+                                    let cachy_id = g
+                                        .list_runners()
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .find(|r| {
+                                            r.kind == RunnerKind::ProtonCachyOs && r.is_active
+                                        })
+                                        .map(|r| r.runner_id)
+                                        .unwrap_or_else(|| "Proton-CachyOS".to_string());
 
-                                let mut imported_count = 0usize;
-                                for item in items {
-                                    if let Ok(entry) = convert_lutris_game(
-                                        &item,
-                                        prefix_mode,
-                                        &prefixes_dir,
-                                        &cachy_id,
-                                    ) {
-                                        if !item.dll_overrides.is_empty() {
-                                            let _ = g.add_dependency(&PrefixDependency {
-                                                id: 0,
-                                                game_id: entry.game_id.clone(),
-                                                name: "Lutris DLL Overrides".to_string(),
-                                                kind: DependencyKind::DllOverride,
-                                                msi_product_guid: None,
-                                                installed_files: Vec::new(),
-                                                dll_overrides: item.dll_overrides.clone(),
-                                                installed_at: unix_now(),
-                                            });
+                                    for item in items {
+                                        if let Ok(entry) = convert_lutris_game(
+                                            &item,
+                                            prefix_mode,
+                                            &prefixes_dir,
+                                            &cachy_id,
+                                        ) {
+                                            if !item.dll_overrides.is_empty() {
+                                                let _ = g.add_dependency(&PrefixDependency {
+                                                    id: 0,
+                                                    game_id: entry.game_id.clone(),
+                                                    name: "Lutris DLL Overrides".to_string(),
+                                                    kind: DependencyKind::DllOverride,
+                                                    msi_product_guid: None,
+                                                    installed_files: Vec::new(),
+                                                    dll_overrides: item.dll_overrides.clone(),
+                                                    installed_at: unix_now(),
+                                                });
+                                            }
+                                            if g.upsert_game(&entry).is_ok() {
+                                                imported_entries.push(entry);
+                                            }
                                         }
+                                    }
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!(
+                                            "Imported {} game(s) from Lutris",
+                                            imported_entries.len()
+                                        )))
+                                        .await;
+                                    ctx_c.request_repaint();
+                                }
+
+                                // Enrich imported Lutris games missing a vertical 2:3 cover via Steam CDN
+                                let mut any_art_updated = false;
+                                for mut entry in imported_entries {
+                                    if entry.cover_path.is_none()
+                                        && let Ok(Some(art)) =
+                                            resolve_steam_art(&http_c, &entry.title, &art_dir).await
+                                    {
+                                        entry.steam_app_id = Some(art.app_id);
+                                        if art.cover_path.exists() {
+                                            entry.cover_path = Some(art.cover_path);
+                                        }
+                                        if entry.hero_path.is_none() && art.hero_path.exists() {
+                                            entry.hero_path = Some(art.hero_path);
+                                        }
+                                        let g = db_c.lock().await;
                                         if g.upsert_game(&entry).is_ok() {
-                                            imported_count += 1;
+                                            any_art_updated = true;
                                         }
                                     }
                                 }
-                                let _ = tx
-                                    .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
-                                    .await;
-                                let _ = tx
-                                    .send(UiEvent::Toast(format!(
-                                        "Imported {imported_count} game(s) from Lutris"
-                                    )))
-                                    .await;
-                                ctx_c.request_repaint();
+                                if any_art_updated {
+                                    let g = db_c.lock().await;
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    ctx_c.request_repaint();
+                                }
                             });
                         }
                         BackendCommand::RemoveDependency { game_id, dep_id } => {
@@ -1490,9 +1532,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
         })
         .expect("spawn tokio backend thread");
 
+    let rt_handle = rt_rx.recv().expect("tokio runtime handle");
     BackendHandle {
         cmd_tx,
         event_rx: std::sync::Mutex::new(event_rx),
+        rt_handle,
     }
 }
 

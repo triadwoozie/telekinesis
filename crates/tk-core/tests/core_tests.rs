@@ -514,6 +514,77 @@ fn lutris_discovery_handles_null_installed_custom_runners_hidden_and_standalone_
 }
 
 #[test]
+fn lutris_cover_priority_prefers_coverart_over_banners() {
+    use rusqlite::Connection;
+    use tk_core::lutris::{PrefixImportMode, convert_lutris_game, discover_lutris_in};
+
+    let tmp = tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    let games_dir = data_dir.join("games");
+    let cover_dir = data_dir.join("coverart");
+    let banner_dir = data_dir.join("banners");
+    std::fs::create_dir_all(&games_dir).unwrap();
+    std::fs::create_dir_all(&cover_dir).unwrap();
+    std::fs::create_dir_all(&banner_dir).unwrap();
+    std::fs::create_dir_all(&config_dir).unwrap();
+
+    std::fs::write(
+        games_dir.join("blender-1.yml"),
+        "game:\n  exe: /usr/bin/blender\n",
+    )
+    .unwrap();
+    std::fs::write(cover_dir.join("blender.png"), b"png").unwrap();
+    std::fs::write(banner_dir.join("blender.jpg"), b"jpg").unwrap();
+
+    // Banner-only game should NOT populate cover_path from banners/
+    std::fs::write(
+        games_dir.join("banner-only-2.yml"),
+        "game:\n  exe: /usr/bin/true\n",
+    )
+    .unwrap();
+    std::fs::write(banner_dir.join("banner-only.jpg"), b"jpg").unwrap();
+
+    let conn = Connection::open(data_dir.join("pga.db")).unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE games (
+            id INTEGER PRIMARY KEY, name TEXT, slug TEXT, runner TEXT,
+            executable TEXT, directory TEXT, configpath TEXT, installed INTEGER,
+            playtime REAL, lastplayed INTEGER
+        );
+        INSERT INTO games (name, slug, runner, executable, directory, configpath, installed)
+        VALUES
+            ('Blender', 'blender', 'linux', NULL, '', 'blender-1', 1),
+            ('Banner Only', 'banner-only', 'linux', NULL, '', 'banner-only-2', 1);
+        "#,
+    )
+    .unwrap();
+
+    let found = discover_lutris_in(&data_dir, &config_dir, &[]).unwrap();
+    let blender = found.iter().find(|g| g.slug == "blender").unwrap();
+    assert_eq!(blender.cover_path, Some(cover_dir.join("blender.png")));
+    assert_eq!(blender.hero_path, Some(banner_dir.join("blender.jpg")));
+
+    let banner_only = found.iter().find(|g| g.slug == "banner-only").unwrap();
+    assert_eq!(banner_only.cover_path, None);
+    assert_eq!(
+        banner_only.hero_path,
+        Some(banner_dir.join("banner-only.jpg"))
+    );
+
+    let entry = convert_lutris_game(
+        banner_only,
+        PrefixImportMode::InPlace,
+        &tmp.path().join("prefixes"),
+        "Proton-CachyOS",
+    )
+    .unwrap();
+    assert_eq!(entry.cover_path, None);
+    assert_eq!(entry.hero_path, Some(banner_dir.join("banner-only.jpg")));
+}
+
+#[test]
 fn repack_verification_checks_fitgirl_origin_and_structure() {
     use tk_core::repack_verify::{
         RepackOriginMetadata, parse_magnet_origin_metadata, parse_torrent_bencode_metadata,
