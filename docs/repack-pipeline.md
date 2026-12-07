@@ -27,3 +27,14 @@
 - `pelite` inspects the primary game executable's PE import table for known runtime DLLs (`VCRUNTIME140.dll`, `MSVCP140.dll`, `d3dx9_43.dll`, `XINPUT1_3.dll`, `mfplat.dll`, etc.).
 - Required runtimes from `_Redist/` or curated offline packages are installed silently (`msiexec /i ... /qn` or silent `.exe` flags) and native `user.reg` `[Software\\Wine\\DllOverrides]` entries are applied without shell scripts or `winetricks`.
 - Each installed dependency is recorded in `prefix_dependencies` with its MSI Product GUID or exact file paths and `user.reg` keys, enabling clean 1-click removal (`msiexec /x {GUID} /qn`, file deletion, `user.reg` key removal, and `wineboot -u`).
+
+
+## Windows Defender Integration (Windows)
+
+- Before starting a FitGirl repack job on Windows (when `defender_prompt_mode == AskBeforeRepackInstalls`), the UI presents the **Windows Defender Exclusions** modal disclosing the exact staging and game install folders and invoking `--elevated-defender add-paths` via COM/WMI `MSFT_MpPreference` only on explicit user consent.
+- Unprivileged `MSFT_MpComputerStatus` and `MSFT_MpThreatDetection` queries detect quarantined binaries on `ERROR_VIRUS_INFECTED` (`225`), missing MD5 files, or missing launch executables without triggering UAC until the user clicks **Restore & Exclude** (which invokes `MpCmdRun.exe -Restore` and excludes the parent folder).
+
+## Hypervisor / CPUID-Faulting Repacks (Linux)
+
+- During `FinalizingLibrary` and `Scan Existing Folder`, `detect_and_patch_linuwux` checks for `DenuvOwO.ini`, `Reflex.ini`, `DenuvOwO.dll`, `reflex64.dll`, or `artifact` files, backs up `.ini` files to `.bak`, sets `AutoLoad=false` / `AutoLoadHV=false`, enables `linuwux_config.enabled = true`, and sets `PROTON_AVX=1` automatically only for *Assassin's Creed Mirage*.
+- At launch, `build_game_launch_plan_with_linuwux` prepends `LinUwUx.so` to `LD_PRELOAD` and injects `PROTON_AVX`, `LINUWUX_SYSCALL_HACK`, and `LINUWUX_WIN32U_FREE_GUARD` as configured.

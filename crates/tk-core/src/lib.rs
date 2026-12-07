@@ -1,8 +1,10 @@
 pub mod classifier;
 pub mod db;
+pub mod defender_scope;
 pub mod detect;
 pub mod error;
 pub mod hash;
+pub mod linuwux;
 #[cfg(target_os = "linux")]
 pub mod lutris;
 pub mod models;

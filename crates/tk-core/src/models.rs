@@ -29,6 +29,13 @@ pub struct RamDecision {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DefenderPromptMode {
+    #[default]
+    AskBeforeRepackInstalls,
+    NeverAskManualOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub preferred_languages: Vec<String>,
@@ -39,6 +46,8 @@ pub struct Settings {
     pub max_upload_kbps: u64,
     pub seed_ratio_cap: f32,
     pub ram_cap_mode: RamCapMode,
+    #[serde(default)]
+    pub defender_prompt_mode: DefenderPromptMode,
 }
 
 impl Settings {
@@ -52,6 +61,7 @@ impl Settings {
             max_upload_kbps: 0,
             seed_ratio_cap: 1.0,
             ram_cap_mode: RamCapMode::Auto,
+            defender_prompt_mode: DefenderPromptMode::AskBeforeRepackInstalls,
         }
     }
 }
@@ -191,6 +201,24 @@ impl GamePlatform {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LinuwuxConfig {
+    pub enabled: bool,
+    pub proton_avx: bool,
+    pub syscall_hack: bool,
+    pub win32u_free_guard: bool,
+    pub manage_dkms_module: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefenderExclusionRecord {
+    pub id: i64,
+    pub target_path: PathBuf,
+    pub scope: String,
+    pub owner_id: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub game_id: String,
@@ -227,6 +255,8 @@ pub struct GameEntry {
     pub ld_library_path: Option<String>,
     #[serde(default)]
     pub lutris_slug: Option<String>,
+    #[serde(default)]
+    pub linuwux_config: LinuwuxConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

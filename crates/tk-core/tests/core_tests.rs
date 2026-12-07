@@ -193,6 +193,7 @@ fn sqlite_persistence_round_trips() {
         ld_preload: None,
         ld_library_path: None,
         lutris_slug: None,
+        linuwux_config: Default::default(),
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -380,4 +381,64 @@ system:
     .unwrap();
     assert_eq!(celeste_entry.runner_id, "");
     assert_eq!(celeste_entry.fsr4_mode, Fsr4Mode::Off);
+}
+
+#[test]
+fn defender_prompt_defaults_and_path_scope_validation() {
+    use tk_core::DefenderPromptMode;
+    use tk_core::defender_scope::validate_defender_exclusion_path;
+
+    assert_eq!(
+        DefenderPromptMode::default(),
+        DefenderPromptMode::AskBeforeRepackInstalls
+    );
+
+    let tmp = tempdir().unwrap();
+    let games_root = tmp.path().join("Games");
+    let staging_root = tmp.path().join("Staging");
+    std::fs::create_dir_all(&games_root).unwrap();
+    std::fs::create_dir_all(&staging_root).unwrap();
+    let allowed = [games_root.as_path(), staging_root.as_path()];
+
+    assert!(validate_defender_exclusion_path(std::path::Path::new("/"), &allowed).is_err());
+    assert!(validate_defender_exclusion_path(std::path::Path::new("C:\\"), &allowed).is_err());
+    assert!(
+        validate_defender_exclusion_path(std::path::Path::new("C:\\Windows"), &allowed).is_err()
+    );
+    assert!(validate_defender_exclusion_path(&games_root, &allowed).is_err());
+
+    let valid_game = games_root.join("Cyberpunk 2077");
+    let valid_stage = staging_root.join("job-123");
+    assert!(validate_defender_exclusion_path(&valid_game, &allowed).is_ok());
+    assert!(validate_defender_exclusion_path(&valid_stage, &allowed).is_ok());
+}
+
+#[test]
+fn linuwux_ini_patcher_and_mirage_detection() {
+    use tk_core::linuwux::{
+        detect_and_patch_linuwux, is_assassins_creed_mirage, patch_ini_content,
+    };
+
+    assert!(is_assassins_creed_mirage("Assassin's Creed Mirage", None));
+    assert!(is_assassins_creed_mirage("Unknown Title", Some(3035570)));
+    assert!(!is_assassins_creed_mirage("Far Cry 6", Some(2369390)));
+
+    let raw = "[Hypervisor]\nautoload=True\nAUTOLOADHV = true ; inline\nOtherKey=1\n";
+    let (patched, changed) = patch_ini_content(raw);
+    assert!(changed);
+    assert!(patched.contains("autoload=false"));
+    assert!(patched.contains("AUTOLOADHV=false"));
+    assert!(patched.contains("OtherKey=1"));
+
+    let dir = tempdir().unwrap();
+    let ini_path = dir.path().join("DenuvOwO.ini");
+    std::fs::write(&ini_path, raw).unwrap();
+
+    let rep = detect_and_patch_linuwux(dir.path(), "Assassin's Creed Mirage", None);
+    assert!(rep.detected);
+    assert!(rep.is_ac_mirage);
+    assert_eq!(rep.patched_inis.len(), 1);
+    assert!(dir.path().join("DenuvOwO.ini.bak").exists());
+    let updated = std::fs::read_to_string(&ini_path).unwrap();
+    assert!(updated.contains("autoload=false"));
 }

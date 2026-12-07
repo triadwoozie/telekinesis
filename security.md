@@ -25,3 +25,17 @@
 
 - BitTorrent upload/seeding is disabled by default (`opt_in_seeding = false`).
 - Upon reaching 100% completion of selected torrent pieces, upload/seeding stops immediately unless the user has explicitly enabled seeding globally or per-torrent.
+
+
+## Windows Defender Pre-Install Consent & UAC Policy
+
+- **Unprivileged by Default:** `telekinesis.exe` always runs as a standard unprivileged user and never requests UAC elevation on startup, background polling, or post-unpack cleanup.
+- **Pre-Install Consent & Path Disclosure:** Before starting a repack install on Windows (unless set to `Never Ask (Manual Only)` in Settings), Telekinesis displays the exact canonical **Temporary Staging Directory** and **Target Game Directory** to be excluded, explains why they prevent `MsMpEng.exe` throttling and false-positive quarantines, and asks for explicit confirmation.
+- **Single-Prompt UAC:** Clicking **Allow & Continue** invokes `ShellExecuteExW(..., "runas", ...)` once to execute `telekinesis.exe --elevated-defender add-paths <staging_path> <game_path>`. Clicking **Skip** or declining UAC (`ERROR_CANCELLED`) starts the install immediately as a standard user.
+- **Path Scope Validator:** `validate_defender_exclusion_path` rejects drive roots (`C:\`, `D:\`), `%USERPROFILE%`, `Downloads`, `Desktop`, `%TEMP%`, `C:\Windows`, and `C:\Program Files*` roots, permitting only specific game folders, job-scoped staging subdirectories, and Telekinesis's own data directory. All exclusions added by Telekinesis are recorded in SQLite `defender_exclusions` for auditing and removal.
+
+## Linux `LinUwUx.so` & `pkexec` Consent Boundaries
+
+- **Userspace First:** Hypervisor/CPUID-faulting repacks run on standard `Proton-CachyOS` / `GE-Proton10-26` using `brcly/linuwux-runtime` (`~/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so`) injected via `LD_PRELOAD`.
+- **Non-Destructive `.ini` Patching:** Any `DenuvOwO.ini` or `Reflex.ini` found in a game directory is backed up to `<file>.bak` (if not already present) before rewriting `AutoLoad`/`AutoLoadHV` to `false`.
+- **Consent-Gated `pkexec`:** Telekinesis never runs `pkexec` or `sudo` automatically in the background. Bootloader `clearcpuid=umip` changes require the user to inspect the exact command and click **Apply & Reboot Later**; optional DKMS `cpuid_fault_emulation` swapping (`manage_dkms_module`) is opt-in per game and restores `kvm` / `kvm_amd` on process exit.

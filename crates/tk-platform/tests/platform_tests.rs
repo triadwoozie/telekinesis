@@ -62,6 +62,7 @@ fn linux_launch_plan_assembles_gamescope_mangohud_and_fsr4_envs() {
         ld_preload: None,
         ld_library_path: None,
         lutris_slug: None,
+        linuwux_config: Default::default(),
     };
 
     let runner = RunnerEntry {
@@ -160,6 +161,7 @@ fn linux_native_launch_plan_bypasses_proton_and_uses_mangoapp() {
         ld_preload: Some("/usr/lib/libcustom.so".to_string()),
         ld_library_path: Some("/games/celeste/lib".to_string()),
         lutris_slug: Some("celeste".to_string()),
+        linuwux_config: Default::default(),
     };
 
     let plan = build_game_launch_plan(&game, None, &["--extra".to_string()]);
@@ -197,5 +199,122 @@ fn linux_native_launch_plan_bypasses_proton_and_uses_mangoapp() {
     assert!(
         plan.envs
             .contains(&("SDL_VIDEODRIVER".to_string(), "wayland".to_string()))
+    );
+}
+
+#[test]
+fn mpcmdrun_discovery_picks_highest_version() {
+    use tk_platform::defender::find_latest_mpcmdrun_in;
+
+    let tmp = tempdir().unwrap();
+    let prog_data = tmp.path().join("ProgramData");
+    let v1 = prog_data
+        .join("Microsoft")
+        .join("Windows Defender")
+        .join("Platform")
+        .join("4.18.24010.12-0");
+    let v2 = prog_data
+        .join("Microsoft")
+        .join("Windows Defender")
+        .join("Platform")
+        .join("4.18.25020.5-0");
+    std::fs::create_dir_all(&v1).unwrap();
+    std::fs::create_dir_all(&v2).unwrap();
+    std::fs::write(v1.join("MpCmdRun.exe"), b"old").unwrap();
+    std::fs::write(v2.join("MpCmdRun.exe"), b"new").unwrap();
+
+    let found = find_latest_mpcmdrun_in(&prog_data, None).unwrap();
+    assert_eq!(found, v2.join("MpCmdRun.exe"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn cpuid_audit_parses_umip_and_cpuid_fault_flags() {
+    use tk_platform::linux::cpuid_audit::{
+        CpuTierSummary, DkmsModuleState, parse_cpuinfo_and_kernel,
+    };
+
+    let zen3 = "vendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 33\nmodel name\t: AMD Ryzen 7 5800X\nflags\t\t: fpu avx2 umip\n";
+    let rep_zen3 = parse_cpuinfo_and_kernel(zen3, "6.14.0", DkmsModuleState::Missing, true);
+    assert!(rep_zen3.umip_active);
+    assert!(!rep_zen3.cpuid_fault_native);
+    assert_eq!(rep_zen3.tier, CpuTierSummary::NeedsDkmsModule);
+
+    let zen4_ready = "vendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 97\nmodel name\t: AMD Ryzen 9 7950X\nflags\t\t: fpu avx2 cpuid_fault\n";
+    let rep_zen4 = parse_cpuinfo_and_kernel(zen4_ready, "6.18.0", DkmsModuleState::Missing, false);
+    assert!(!rep_zen4.umip_active);
+    assert!(rep_zen4.cpuid_fault_native);
+    assert!(rep_zen4.is_linuwux_ready());
+    assert_eq!(rep_zen4.tier, CpuTierSummary::NativeCpuidFaultingReady);
+
+    let intel = "vendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 154\nmodel name\t: Intel Core i7-12700K\nflags\t\t: fpu avx2 cpuid_fault\n";
+    let rep_intel = parse_cpuinfo_and_kernel(intel, "6.11.0", DkmsModuleState::Missing, false);
+    assert!(!rep_intel.umip_active);
+    assert!(rep_intel.cpuid_fault_native);
+}
+
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn linuwux_launch_plan_injects_ld_preload_and_env_flags() {
+    use tk_core::LinuwuxConfig;
+    use tk_platform::launch::build_game_launch_plan_with_linuwux;
+
+    let game = GameEntry {
+        game_id: "g-mirage".to_string(),
+        title: "Assassin's Creed Mirage".to_string(),
+        exe_path: PathBuf::from("/games/ACMirage/ACMirage.exe"),
+        install_dir: PathBuf::from("/games/ACMirage"),
+        prefix_path: PathBuf::from("/prefixes/g-mirage"),
+        steam_app_id: Some(3035570),
+        cover_path: None,
+        hero_path: None,
+        runner_id: "Proton-CachyOS".to_string(),
+        fsr4_mode: Fsr4Mode::Rdna4,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: false,
+        gamescope_args: String::new(),
+        mangohud_enabled: false,
+        mangohud_config: String::new(),
+        playtime_seconds: 0,
+        last_played_at: None,
+        file_version: None,
+        is_running: false,
+        platform: tk_core::GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: vec![("LD_PRELOAD".to_string(), "/usr/lib/existing.so".to_string())],
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
+        linuwux_config: LinuwuxConfig {
+            enabled: true,
+            proton_avx: true,
+            syscall_hack: true,
+            win32u_free_guard: true,
+            manage_dkms_module: false,
+        },
+    };
+
+    let so_path = PathBuf::from("/home/user/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so");
+    let plan = build_game_launch_plan_with_linuwux(&game, None, &[], Some(&so_path));
+    assert!(
+        plan.envs.contains(&(
+            "LD_PRELOAD".to_string(),
+            "/home/user/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so:/usr/lib/existing.so"
+                .to_string()
+        ))
+    );
+    assert!(
+        plan.envs
+            .contains(&("PROTON_AVX".to_string(), "1".to_string()))
+    );
+    assert!(
+        plan.envs
+            .contains(&("LINUWUX_SYSCALL_HACK".to_string(), "1".to_string()))
+    );
+    assert!(
+        plan.envs
+            .contains(&("LINUWUX_WIN32U_FREE_GUARD".to_string(), "1".to_string()))
     );
 }

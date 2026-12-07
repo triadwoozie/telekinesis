@@ -1,7 +1,7 @@
 use crate::error::CoreError;
 use crate::models::{
-    DependencyKind, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot, InstallJob, InstallStage,
-    PrefixDependency, RunnerEntry, RunnerKind, Settings,
+    DefenderExclusionRecord, DependencyKind, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot,
+    InstallJob, InstallStage, LinuwuxConfig, PrefixDependency, RunnerEntry, RunnerKind, Settings,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -112,7 +112,16 @@ impl Database {
                 platform TEXT NOT NULL DEFAULT 'windows_proton',
                 gamemode INTEGER NOT NULL DEFAULT 0,
                 ld_preload TEXT,
-                ld_library_path TEXT
+                ld_library_path TEXT,
+                linuwux_config_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE TABLE IF NOT EXISTS defender_exclusions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_path TEXT NOT NULL UNIQUE,
+                scope TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
             );
             "#,
         )?;
@@ -125,6 +134,7 @@ impl Database {
             ("ld_preload", "TEXT"),
             ("ld_library_path", "TEXT"),
             ("lutris_slug", "TEXT"),
+            ("linuwux_config_json", "TEXT NOT NULL DEFAULT '{}'"),
         ] {
             self.ensure_column("games", col, decl)?;
         }
@@ -133,6 +143,7 @@ impl Database {
             ("gamemode", "INTEGER NOT NULL DEFAULT 0"),
             ("ld_preload", "TEXT"),
             ("ld_library_path", "TEXT"),
+            ("linuwux_config_json", "TEXT NOT NULL DEFAULT '{}'"),
         ] {
             self.ensure_column("launch_configs", col, decl)?;
         }
@@ -260,6 +271,7 @@ impl Database {
 
     pub fn upsert_game(&self, game: &GameEntry) -> Result<(), CoreError> {
         let env_json = serde_json::to_string(&game.env_vars)?;
+        let linuwux_json = serde_json::to_string(&game.linuwux_config)?;
         self.conn.execute(
             r#"
             INSERT INTO games (
@@ -267,10 +279,11 @@ impl Database {
                 cover_path, hero_path, runner_id, fsr4_mode, fsr4_indicator, mlfg_upgrade,
                 gamescope_enabled, gamescope_args, mangohud_enabled, mangohud_config,
                 playtime_seconds, last_played_at, file_version,
-                platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path, lutris_slug
+                platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path,
+                lutris_slug, linuwux_config_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
             )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
@@ -297,7 +310,8 @@ impl Database {
                 gamemode = excluded.gamemode,
                 ld_preload = excluded.ld_preload,
                 ld_library_path = excluded.ld_library_path,
-                lutris_slug = excluded.lutris_slug
+                lutris_slug = excluded.lutris_slug,
+                linuwux_config_json = excluded.linuwux_config_json
             "#,
             params![
                 game.game_id,
@@ -306,8 +320,12 @@ impl Database {
                 game.install_dir.to_string_lossy().as_ref(),
                 game.prefix_path.to_string_lossy().as_ref(),
                 game.steam_app_id.map(i64::from),
-                game.cover_path.as_ref().map(|p| p.to_string_lossy().to_string()),
-                game.hero_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+                game.cover_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                game.hero_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
                 game.runner_id,
                 game.fsr4_mode.to_db(),
                 i64::from(game.fsr4_indicator),
@@ -326,17 +344,21 @@ impl Database {
                 game.ld_preload,
                 game.ld_library_path,
                 game.lutris_slug,
+                linuwux_json,
             ],
         )?;
         self.conn.execute(
             r#"
-            INSERT INTO launch_configs (game_id, platform, gamemode, ld_preload, ld_library_path)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO launch_configs (
+                game_id, platform, gamemode, ld_preload, ld_library_path, linuwux_config_json
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(game_id) DO UPDATE SET
                 platform = excluded.platform,
                 gamemode = excluded.gamemode,
                 ld_preload = excluded.ld_preload,
-                ld_library_path = excluded.ld_library_path
+                ld_library_path = excluded.ld_library_path,
+                linuwux_config_json = excluded.linuwux_config_json
             "#,
             params![
                 game.game_id,
@@ -344,6 +366,7 @@ impl Database {
                 i64::from(game.gamemode_enabled),
                 game.ld_preload,
                 game.ld_library_path,
+                linuwux_json,
             ],
         )?;
         Ok(())
@@ -363,6 +386,9 @@ impl Database {
             let env_json: String = row.get("env_vars_json")?;
             let env_vars: Vec<(String, String)> =
                 serde_json::from_str(&env_json).unwrap_or_default();
+            let linuwux_json: String = row.get("linuwux_config_json")?;
+            let linuwux_config: LinuwuxConfig =
+                serde_json::from_str(&linuwux_json).unwrap_or_default();
             Ok(GameEntry {
                 game_id: row.get("game_id")?,
                 title: row.get("title")?,
@@ -391,6 +417,7 @@ impl Database {
                 ld_preload: row.get("ld_preload")?,
                 ld_library_path: row.get("ld_library_path")?,
                 lutris_slug: row.get("lutris_slug")?,
+                linuwux_config,
             })
         })?;
         let mut out = Vec::new();
@@ -536,5 +563,64 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn add_defender_exclusion(
+        &self,
+        target_path: &Path,
+        scope: &str,
+        owner_id: &str,
+        created_at: i64,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO defender_exclusions (target_path, scope, owner_id, created_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(target_path) DO UPDATE SET
+                scope = excluded.scope,
+                owner_id = excluded.owner_id,
+                created_at = excluded.created_at
+            "#,
+            params![
+                target_path.to_string_lossy().as_ref(),
+                scope,
+                owner_id,
+                created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_defender_exclusions(&self) -> Result<Vec<DefenderExclusionRecord>, CoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT * FROM defender_exclusions ORDER BY created_at DESC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DefenderExclusionRecord {
+                id: row.get("id")?,
+                target_path: PathBuf::from(row.get::<_, String>("target_path")?),
+                scope: row.get("scope")?,
+                owner_id: row.get("owner_id")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn remove_defender_exclusion_by_path(&self, target_path: &Path) -> Result<(), CoreError> {
+        self.conn.execute(
+            "DELETE FROM defender_exclusions WHERE target_path = ?1",
+            params![target_path.to_string_lossy().as_ref()],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_defender_exclusions(&self) -> Result<(), CoreError> {
+        self.conn.execute("DELETE FROM defender_exclusions", [])?;
+        Ok(())
     }
 }

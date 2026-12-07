@@ -4,8 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tk_core::classifier::evaluate_system_ram_cap;
+use tk_core::defender_scope::validate_defender_exclusion_path;
 use tk_core::detect::detect_primary_executable;
 use tk_core::hash::verify_fitgirl_md5_manifest;
+use tk_core::linuwux::detect_and_patch_linuwux;
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{
     LutrisDiscoveredGame, PrefixImportMode, convert_lutris_game, discover_all_lutris_games,
@@ -14,12 +16,25 @@ use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
 use tk_core::steam::resolve_steam_art;
 use tk_core::{
-    AppPaths, Database, DependencyKind, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform,
-    GameSnapshot, InstallJob, InstallStage, PrefixDependency, RunnerEntry, RunnerKind, Settings,
+    AppPaths, Database, DefenderExclusionRecord, DependencyKind, DriveSpaceInfo, Fsr4Mode,
+    GameEntry, GamePlatform, GameSnapshot, InstallJob, InstallStage, LinuwuxConfig,
+    PrefixDependency, RunnerEntry, RunnerKind, Settings,
 };
-use tk_platform::defender::{DefenderStatus, check_defender_status, set_defender_exclusion};
+use tk_platform::defender::{
+    DefenderComputerStatus, DefenderManager, DefenderStatus, QuarantineAlert,
+    check_defender_status, set_defender_exclusion,
+};
 use tk_platform::deps::{curated_runtimes, install_dll_dependency, uninstall_dependency};
-use tk_platform::launch::{build_game_launch_plan, build_repack_setup_plan};
+use tk_platform::launch::{build_game_launch_plan_with_linuwux, build_repack_setup_plan};
+#[cfg(target_os = "linux")]
+use tk_platform::linux::{
+    cpuid_audit::{CpuidAuditReport, audit_host_cpuid},
+    host_setup::{
+        detect_umip_bootloader_command, run_pkexec_dkms_load, run_pkexec_dkms_restore,
+        run_pkexec_umip_setup,
+    },
+    linuwux_runtime::{install_or_update_linuwux, installed_linuwux_version, linuwux_so_path},
+};
 use tk_platform::prefix::{dir_size_bytes, prepare_prefix};
 use tk_platform::runners::download_runner;
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
@@ -145,6 +160,41 @@ pub enum BackendCommand {
         items: Vec<LutrisDiscoveredGame>,
         prefix_mode: PrefixImportMode,
     },
+    AddDefenderExclusions {
+        staging_dir: PathBuf,
+        install_dir: PathBuf,
+        owner_id: String,
+    },
+    #[allow(dead_code)]
+    RemoveDefenderExclusion {
+        path: PathBuf,
+    },
+    #[allow(dead_code)]
+    RemoveAllDefenderExclusions,
+    #[allow(dead_code)]
+    RefreshDefenderState,
+    #[allow(dead_code)]
+    CheckQuarantine {
+        paths: Vec<PathBuf>,
+    },
+    #[allow(dead_code)]
+    RestoreQuarantine {
+        game_id: String,
+        threat_name: String,
+        file_path: PathBuf,
+    },
+    #[cfg(target_os = "linux")]
+    RefreshCpuidAudit,
+    #[cfg(target_os = "linux")]
+    UpdateLinuwuxRuntime,
+    #[cfg(target_os = "linux")]
+    RunUmipBootloaderSetup {
+        command: String,
+    },
+    #[cfg(target_os = "linux")]
+    RepatchLinuwuxIni {
+        game_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +237,17 @@ pub enum UiEvent {
     Toast(String),
     #[cfg(target_os = "linux")]
     LutrisDiscovered(Vec<LutrisDiscoveredGame>),
+    DefenderStateLoaded {
+        status: DefenderComputerStatus,
+        exclusions: Vec<DefenderExclusionRecord>,
+        alerts: Vec<QuarantineAlert>,
+    },
+    #[cfg(target_os = "linux")]
+    CpuidAuditLoaded {
+        report: CpuidAuditReport,
+        linuwux_version: Option<String>,
+        umip_cmd: String,
+    },
 }
 
 pub struct BackendHandle {
@@ -469,6 +530,16 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                 .await
                                                 .ok()
                                                 .flatten();
+                                        let final_title = steam_art
+                                            .as_ref()
+                                            .map(|a| a.name.clone())
+                                            .unwrap_or(title);
+                                        let steam_app_id = steam_art.as_ref().map(|a| a.app_id);
+                                        let linuwux_rep = detect_and_patch_linuwux(
+                                            &folder,
+                                            &final_title,
+                                            steam_app_id,
+                                        );
                                         let g = db_c.lock().await;
                                         let runner_id = if platform == GamePlatform::WindowsProton {
                                             g.list_runners()
@@ -485,14 +556,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         };
                                         let game = GameEntry {
                                             game_id,
-                                            title: steam_art
-                                                .as_ref()
-                                                .map(|a| a.name.clone())
-                                                .unwrap_or(title),
+                                            title: final_title,
                                             exe_path,
                                             install_dir: folder,
                                             prefix_path: prefix_dir,
-                                            steam_app_id: steam_art.as_ref().map(|a| a.app_id),
+                                            steam_app_id,
                                             cover_path: steam_art
                                                 .as_ref()
                                                 .map(|a| a.cover_path.clone()),
@@ -523,6 +591,12 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             ld_preload: None,
                                             ld_library_path: None,
                                             lutris_slug: None,
+                                            linuwux_config: LinuwuxConfig {
+                                                enabled: linuwux_rep.detected,
+                                                proton_avx: linuwux_rep.detected
+                                                    && linuwux_rep.is_ac_mirage,
+                                                ..Default::default()
+                                            },
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -645,14 +719,69 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 (game, runner)
                             };
                             if let Some(mut game) = game_opt {
-                                let plan = build_game_launch_plan(&game, runner_opt.as_ref(), &[]);
+                                if !game.exe_path.exists() {
+                                    let alerts = DefenderManager::query_quarantine_alerts(&[game
+                                        .install_dir
+                                        .as_path()]);
+                                    if !alerts.is_empty() {
+                                        let g = db.lock().await;
+                                        let _ = event_tx
+                                            .send(UiEvent::DefenderStateLoaded {
+                                                status: DefenderManager::query_computer_status(),
+                                                exclusions: g
+                                                    .list_defender_exclusions()
+                                                    .unwrap_or_default(),
+                                                alerts,
+                                            })
+                                            .await;
+                                    }
+                                }
+
+                                #[cfg(target_os = "linux")]
+                                let linuwux_so = if game.linuwux_config.enabled {
+                                    let so = linuwux_so_path(&paths.data_dir);
+                                    if !so.exists() {
+                                        let _ = install_or_update_linuwux(
+                                            &http_client,
+                                            &paths.data_dir,
+                                        )
+                                        .await;
+                                    }
+                                    if game.linuwux_config.manage_dkms_module {
+                                        let _ = run_pkexec_dkms_load();
+                                    }
+                                    Some(so)
+                                } else {
+                                    None
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let linuwux_so: Option<PathBuf> = None;
+
+                                let plan = build_game_launch_plan_with_linuwux(
+                                    &game,
+                                    runner_opt.as_ref(),
+                                    &[],
+                                    linuwux_so.as_deref(),
+                                );
                                 let spawn_res = std::process::Command::new(&plan.program)
                                     .args(&plan.args)
                                     .envs(plan.envs)
                                     .current_dir(&plan.working_dir)
                                     .spawn();
                                 match spawn_res {
-                                    Ok(_) => {
+                                    Ok(mut child) => {
+                                        #[cfg(target_os = "linux")]
+                                        if game.linuwux_config.enabled
+                                            && game.linuwux_config.manage_dkms_module
+                                        {
+                                            tokio::task::spawn_blocking(move || {
+                                                let _ = child.wait();
+                                                let _ = run_pkexec_dkms_restore();
+                                            });
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
+                                        let _ = &mut child;
+
                                         game.last_played_at = Some(unix_now());
                                         let g = db.lock().await;
                                         let _ = g.upsert_game(&game);
@@ -1051,6 +1180,19 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         } => {
                             match set_defender_exclusion(&path, exclude) {
                                 Ok(()) => {
+                                    {
+                                        let g = db.lock().await;
+                                        if exclude {
+                                            let _ = g.add_defender_exclusion(
+                                                &path,
+                                                "game",
+                                                &game_id,
+                                                unix_now(),
+                                            );
+                                        } else {
+                                            let _ = g.remove_defender_exclusion_by_path(&path);
+                                        }
+                                    }
                                     let status = check_defender_status(&path);
                                     let _ = event_tx
                                         .send(UiEvent::DefenderLoaded { game_id, status })
@@ -1061,6 +1203,244 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                             }
                             ctx.request_repaint();
+                        }
+                        BackendCommand::AddDefenderExclusions {
+                            staging_dir,
+                            install_dir,
+                            owner_id,
+                        } => {
+                            let settings_snap = {
+                                let g = db.lock().await;
+                                g.load_settings(Settings::with_defaults(
+                                    paths.default_games_dir.clone(),
+                                    paths.staging_dir.clone(),
+                                ))
+                                .unwrap_or_else(|_| {
+                                    Settings::with_defaults(
+                                        paths.default_games_dir.clone(),
+                                        paths.staging_dir.clone(),
+                                    )
+                                })
+                            };
+                            let allowed = [
+                                settings_snap.default_staging_dir.as_path(),
+                                settings_snap.default_install_dir.as_path(),
+                                paths.staging_dir.as_path(),
+                                paths.default_games_dir.as_path(),
+                                paths.data_dir.as_path(),
+                            ];
+                            let mut valid_paths = Vec::new();
+                            if let Ok(p) = validate_defender_exclusion_path(&staging_dir, &allowed)
+                            {
+                                valid_paths.push(("staging", p));
+                            }
+                            if let Ok(p) = validate_defender_exclusion_path(&install_dir, &allowed)
+                            {
+                                valid_paths.push(("game", p));
+                            }
+                            let raw_paths: Vec<PathBuf> =
+                                valid_paths.iter().map(|(_, p)| p.clone()).collect();
+                            let res = DefenderManager::add_exclusion_paths(&raw_paths);
+                            if res.ok {
+                                let g = db.lock().await;
+                                for (scope, p) in &valid_paths {
+                                    let _ =
+                                        g.add_defender_exclusion(p, scope, &owner_id, unix_now());
+                                }
+                                let exclusions = g.list_defender_exclusions().unwrap_or_default();
+                                let _ = event_tx
+                                    .send(UiEvent::DefenderStateLoaded {
+                                        status: DefenderManager::query_computer_status(),
+                                        exclusions,
+                                        alerts: Vec::new(),
+                                    })
+                                    .await;
+                            }
+                            let _ = event_tx.send(UiEvent::Toast(res.message)).await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RemoveDefenderExclusion { path } => {
+                            let res = DefenderManager::remove_exclusion_paths(
+                                std::slice::from_ref(&path),
+                            );
+                            if res.ok {
+                                let g = db.lock().await;
+                                let _ = g.remove_defender_exclusion_by_path(&path);
+                                let exclusions = g.list_defender_exclusions().unwrap_or_default();
+                                let _ = event_tx
+                                    .send(UiEvent::DefenderStateLoaded {
+                                        status: DefenderManager::query_computer_status(),
+                                        exclusions,
+                                        alerts: Vec::new(),
+                                    })
+                                    .await;
+                            }
+                            let _ = event_tx.send(UiEvent::Toast(res.message)).await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RemoveAllDefenderExclusions => {
+                            let paths_to_rm: Vec<PathBuf> = {
+                                let g = db.lock().await;
+                                g.list_defender_exclusions()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|e| e.target_path)
+                                    .collect()
+                            };
+                            if !paths_to_rm.is_empty() {
+                                let res = DefenderManager::remove_exclusion_paths(&paths_to_rm);
+                                if res.ok {
+                                    let g = db.lock().await;
+                                    let _ = g.clear_defender_exclusions();
+                                    let _ = event_tx
+                                        .send(UiEvent::DefenderStateLoaded {
+                                            status: DefenderManager::query_computer_status(),
+                                            exclusions: Vec::new(),
+                                            alerts: Vec::new(),
+                                        })
+                                        .await;
+                                }
+                                let _ = event_tx.send(UiEvent::Toast(res.message)).await;
+                                ctx.request_repaint();
+                            }
+                        }
+                        BackendCommand::RefreshDefenderState => {
+                            let exclusions = {
+                                let g = db.lock().await;
+                                g.list_defender_exclusions().unwrap_or_default()
+                            };
+                            let _ = event_tx
+                                .send(UiEvent::DefenderStateLoaded {
+                                    status: DefenderManager::query_computer_status(),
+                                    exclusions,
+                                    alerts: Vec::new(),
+                                })
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::CheckQuarantine { paths: q_paths } => {
+                            let refs: Vec<&std::path::Path> =
+                                q_paths.iter().map(PathBuf::as_path).collect();
+                            let alerts = DefenderManager::query_quarantine_alerts(&refs);
+                            let exclusions = {
+                                let g = db.lock().await;
+                                g.list_defender_exclusions().unwrap_or_default()
+                            };
+                            let _ = event_tx
+                                .send(UiEvent::DefenderStateLoaded {
+                                    status: DefenderManager::query_computer_status(),
+                                    exclusions,
+                                    alerts,
+                                })
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RestoreQuarantine {
+                            game_id,
+                            threat_name,
+                            file_path,
+                        } => {
+                            let res = DefenderManager::restore_quarantine(&threat_name, &file_path);
+                            if res.ok
+                                && let Some(parent) = file_path.parent()
+                            {
+                                let g = db.lock().await;
+                                let _ =
+                                    g.add_defender_exclusion(parent, "game", &game_id, unix_now());
+                            }
+                            let _ = event_tx.send(UiEvent::Toast(res.message)).await;
+                            ctx.request_repaint();
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::RefreshCpuidAudit => {
+                            let report = audit_host_cpuid();
+                            let linuwux_version = installed_linuwux_version(&paths.data_dir);
+                            let (_, umip_cmd) = detect_umip_bootloader_command();
+                            let _ = event_tx
+                                .send(UiEvent::CpuidAuditLoaded {
+                                    report,
+                                    linuwux_version,
+                                    umip_cmd,
+                                })
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::UpdateLinuwuxRuntime => {
+                            let client = http_client.clone();
+                            let data_dir = paths.data_dir.clone();
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::spawn(async move {
+                                match install_or_update_linuwux(&client, &data_dir).await {
+                                    Ok(ver) => {
+                                        let report = audit_host_cpuid();
+                                        let (_, umip_cmd) = detect_umip_bootloader_command();
+                                        let _ = tx
+                                            .send(UiEvent::CpuidAuditLoaded {
+                                                report,
+                                                linuwux_version: Some(ver.clone()),
+                                                umip_cmd,
+                                            })
+                                            .await;
+                                        let _ = tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Installed LinUwUx.so ({ver})"
+                                            )))
+                                            .await;
+                                    }
+                                    Err(e) => {
+                                        let _ = tx
+                                            .send(UiEvent::Toast(format!(
+                                                "LinUwUx download failed: {e}"
+                                            )))
+                                            .await;
+                                    }
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::RunUmipBootloaderSetup { command } => {
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let msg = match run_pkexec_umip_setup(&command) {
+                                    Ok(()) => "UMIP kernel arg applied. Reboot to take effect."
+                                        .to_string(),
+                                    Err(e) => format!("UMIP setup cancelled/failed: {e}"),
+                                };
+                                let _ = tx.blocking_send(UiEvent::Toast(msg));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        #[cfg(target_os = "linux")]
+                        BackendCommand::RepatchLinuwuxIni { game_id } => {
+                            let g = db.lock().await;
+                            if let Some(mut game) = g
+                                .list_games()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|x| x.game_id == game_id)
+                            {
+                                let rep = detect_and_patch_linuwux(
+                                    &game.install_dir,
+                                    &game.title,
+                                    game.steam_app_id,
+                                );
+                                game.linuwux_config.enabled = true;
+                                let _ = g.upsert_game(&game);
+                                let _ = event_tx
+                                    .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                                    .await;
+                                let _ = event_tx
+                                    .send(UiEvent::Toast(format!(
+                                        "Patched {} INI file(s)",
+                                        rep.patched_inis.len()
+                                    )))
+                                    .await;
+                                ctx.request_repaint();
+                            }
                         }
                         BackendCommand::RefreshPrefixStats => {
                             let games = {
@@ -1358,11 +1738,28 @@ async fn run_install_pipeline(
             ge_dir.as_deref(),
             job.ram_cap_mb,
         );
-        let _ = std::process::Command::new(&plan.program)
+        if let Err(e) = std::process::Command::new(&plan.program)
             .args(&plan.args)
             .envs(plan.envs)
             .current_dir(&plan.working_dir)
-            .status();
+            .status()
+            && e.raw_os_error() == Some(225)
+        {
+            let alerts = DefenderManager::query_quarantine_alerts(&[
+                job.staging_dir.as_path(),
+                job.install_dir.as_path(),
+            ]);
+            if !alerts.is_empty() {
+                let g = db.lock().await;
+                let _ = tx
+                    .send(UiEvent::DefenderStateLoaded {
+                        status: DefenderManager::query_computer_status(),
+                        exclusions: g.list_defender_exclusions().unwrap_or_default(),
+                        alerts,
+                    })
+                    .await;
+            }
+        }
     }
 
     let seed_allowed = job.seed_override.unwrap_or(settings.opt_in_seeding);
@@ -1440,16 +1837,20 @@ async fn run_install_pipeline(
             .unwrap_or_else(|| "Proton-CachyOS".to_string())
     };
 
+    let final_title = steam_art
+        .as_ref()
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| job.title.clone());
+    let steam_app_id = steam_art.as_ref().map(|a| a.app_id);
+    let linuwux_rep = detect_and_patch_linuwux(&job.install_dir, &final_title, steam_app_id);
+
     let game = GameEntry {
         game_id,
-        title: steam_art
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| job.title.clone()),
+        title: final_title,
         exe_path,
         install_dir: job.install_dir.clone(),
         prefix_path: prefix_dir,
-        steam_app_id: steam_art.as_ref().map(|a| a.app_id),
+        steam_app_id,
         cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
         hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
         runner_id: cachy_runner_id,
@@ -1471,6 +1872,11 @@ async fn run_install_pipeline(
         ld_preload: None,
         ld_library_path: None,
         lutris_slug: None,
+        linuwux_config: LinuwuxConfig {
+            enabled: linuwux_rep.detected,
+            proton_avx: linuwux_rep.detected && linuwux_rep.is_ac_mirage,
+            ..Default::default()
+        },
     };
 
     {

@@ -6,6 +6,8 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };
+#[cfg(target_os = "windows")]
+use tk_core::DefenderPromptMode;
 use tk_core::RamCapMode;
 
 const SECTION_LABEL_COLOR: Color32 = theme::TEXT_FAINT; // #7d7465
@@ -399,25 +401,160 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                             {
                                 section_label(ui, "WINDOWS DEFENDER");
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    widgets::toggle_switch(
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if selectable_option_tile(
                                         ui,
-                                        &mut app.settings_defender_auto,
-                                        "Auto-exclude new game folders",
-                                    );
-                                    if outline_pill_button(ui, "Manage Exclusions").clicked() {
-                                        app.send_cmd(BackendCommand::AddDefenderExclusion {
-                                            game_id: String::new(),
+                                        col_w,
+                                        "Ask Before Repack Installs",
+                                        "Explains folders before UAC",
+                                        app.settings.defender_prompt_mode
+                                            == DefenderPromptMode::AskBeforeRepackInstalls,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.settings.defender_prompt_mode =
+                                            DefenderPromptMode::AskBeforeRepackInstalls;
+                                        changed = true;
+                                    }
+                                    if selectable_option_tile(
+                                        ui,
+                                        col_w,
+                                        "Never Ask (Manual Only)",
+                                        "Manage exclusions per game",
+                                        app.settings.defender_prompt_mode
+                                            == DefenderPromptMode::NeverAskManualOnly,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.settings.defender_prompt_mode =
+                                            DefenderPromptMode::NeverAskManualOnly;
+                                        changed = true;
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Real-Time Protection: {} · Tamper Protection: {} · Signatures: {}",
+                                        if app.defender_status.real_time_protection_enabled {
+                                            "Active"
+                                        } else {
+                                            "Off"
+                                        },
+                                        if app.defender_status.is_tamper_protected {
+                                            "On"
+                                        } else {
+                                            "Off"
+                                        },
+                                        app.defender_status.signature_version
+                                    ))
+                                    .size(12.0)
+                                    .color(theme::TEXT_BODY),
+                                );
+                                if !app.defender_exclusions.is_empty() {
+                                    ui.add_space(6.0);
+                                    for excl in app.defender_exclusions.clone() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "[{}] {}",
+                                                    excl.scope,
+                                                    excl.target_path.display()
+                                                ))
+                                                .size(11.5)
+                                                .color(theme::TEXT_MUTED),
+                                            );
+                                            if ui.small_button("Remove").clicked() {
+                                                app.send_cmd(
+                                                    BackendCommand::RemoveDefenderExclusion {
+                                                        path: excl.target_path,
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if outline_pill_button(ui, "Check Quarantine").clicked() {
+                                        app.send_cmd(BackendCommand::CheckQuarantine {
                                             paths: vec![
                                                 app.settings.default_staging_dir.clone(),
                                                 app.settings.default_install_dir.clone(),
                                             ],
                                         });
                                     }
+                                    if !app.defender_exclusions.is_empty()
+                                        && outline_pill_button(
+                                            ui,
+                                            "Remove All Tracked Exclusions",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.send_cmd(BackendCommand::RemoveAllDefenderExclusions);
+                                    }
                                 });
                                 helper_caption(
                                     ui,
-                                    "Excludes staging and game folders to prevent setup.exe quarantine.",
+                                    "Telekinesis only prompts for UAC elevation when you explicitly allow or remove exclusions.",
+                                );
+                            }
+
+                            // 8. LINUX CPUID & BYPASS RUNTIME (Linux only)
+                            #[cfg(target_os = "linux")]
+                            {
+                                section_label(ui, "LINUX CPUID & BYPASS RUNTIME");
+                                if let Some(ref audit) = app.cpuid_audit {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · Kernel {} · UMIP: {} · cpuid_fault: {}",
+                                            audit.model_name,
+                                            audit.kernel_version,
+                                            if audit.umip_active { "Active" } else { "Disabled" },
+                                            if audit.cpuid_fault_native {
+                                                "Native"
+                                            } else {
+                                                audit.dkms_state.as_str()
+                                            }
+                                        ))
+                                        .size(12.0)
+                                        .color(theme::TEXT_BODY),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Readiness: {} · LinUwUx.so: {}",
+                                            audit.tier.label(),
+                                            app.linuwux_version
+                                                .as_deref()
+                                                .unwrap_or("Not installed")
+                                        ))
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if outline_pill_button(ui, "Update LinUwUx Runtime").clicked() {
+                                        app.send_cmd(BackendCommand::UpdateLinuwuxRuntime);
+                                    }
+                                    if app
+                                        .cpuid_audit
+                                        .as_ref()
+                                        .is_some_and(|a| a.umip_active)
+                                        && outline_pill_button(
+                                            ui,
+                                            "Disable UMIP in Bootloader...",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.umip_modal_open = true;
+                                    }
+                                });
+                                helper_caption(
+                                    ui,
+                                    "Userspace LD_PRELOAD runtime (brcly/linuwux-runtime) for hypervisor-protected repacks on standard Proton.",
                                 );
                             }
 

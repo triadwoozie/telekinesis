@@ -16,6 +16,15 @@ pub fn build_game_launch_plan(
     runner: Option<&RunnerEntry>,
     extra_args: &[String],
 ) -> LaunchPlan {
+    build_game_launch_plan_with_linuwux(game, runner, extra_args, None)
+}
+
+pub fn build_game_launch_plan_with_linuwux(
+    game: &GameEntry,
+    runner: Option<&RunnerEntry>,
+    extra_args: &[String],
+    linuwux_so: Option<&Path>,
+) -> LaunchPlan {
     let working_dir = game
         .exe_path
         .parent()
@@ -24,7 +33,7 @@ pub fn build_game_launch_plan(
 
     #[cfg(target_os = "windows")]
     {
-        let _ = runner;
+        let _ = (runner, linuwux_so);
         return LaunchPlan {
             program: game.exe_path.to_string_lossy().to_string(),
             args: extra_args.to_vec(),
@@ -124,6 +133,37 @@ pub fn build_game_launch_plan(
                 "MANGOHUD_CONFIG".to_string(),
                 game.mangohud_config.trim().to_string(),
             ));
+        }
+
+        if game.linuwux_config.enabled {
+            if let Some(so_path) = linuwux_so {
+                let so_str = so_path.to_string_lossy().to_string();
+                if let Some((_, existing)) = envs.iter_mut().find(|(k, _)| k == "LD_PRELOAD") {
+                    if existing.trim().is_empty() {
+                        *existing = so_str;
+                    } else {
+                        *existing = format!("{so_str}:{}", existing.trim());
+                    }
+                } else if let Some(existing) =
+                    game.ld_preload.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    envs.push((
+                        "LD_PRELOAD".to_string(),
+                        format!("{so_str}:{}", existing.trim()),
+                    ));
+                } else {
+                    envs.push(("LD_PRELOAD".to_string(), so_str));
+                }
+            }
+            if game.linuwux_config.proton_avx {
+                envs.push(("PROTON_AVX".to_string(), "1".to_string()));
+            }
+            if game.linuwux_config.syscall_hack {
+                envs.push(("LINUWUX_SYSCALL_HACK".to_string(), "1".to_string()));
+            }
+            if game.linuwux_config.win32u_free_guard {
+                envs.push(("LINUWUX_WIN32U_FREE_GUARD".to_string(), "1".to_string()));
+            }
         }
 
         let mut chain = Vec::new();

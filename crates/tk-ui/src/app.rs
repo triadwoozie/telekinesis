@@ -10,15 +10,31 @@ use egui::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
+use tk_core::DefenderPromptMode;
 use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_bytes};
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{LutrisDiscoveredGame, PrefixImportMode};
 use tk_core::{
-    AppPaths, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot, InstallJob,
-    InstallStage, PrefixDependency, RamCapMode, RunnerEntry, RunnerKind, Settings,
+    AppPaths, DefenderExclusionRecord, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform,
+    GameSnapshot, InstallJob, InstallStage, PrefixDependency, RamCapMode, RunnerEntry, RunnerKind,
+    Settings,
 };
-use tk_platform::defender::DefenderStatus;
+use tk_platform::defender::{DefenderComputerStatus, DefenderStatus, QuarantineAlert};
 use tk_platform::deps::curated_runtimes;
+#[cfg(target_os = "linux")]
+use tk_platform::linux::cpuid_audit::CpuidAuditReport;
+
+#[derive(Clone)]
+pub(crate) struct DefenderConsentState {
+    pub title: String,
+    pub source_uri: String,
+    pub staging_dir: PathBuf,
+    pub install_dir: PathBuf,
+    pub auto_cleanup: bool,
+    pub ram_cap_mb: Option<u32>,
+    pub selected_files: Vec<usize>,
+}
 
 #[cfg(target_os = "linux")]
 pub struct LutrisImportModalState {
@@ -86,6 +102,18 @@ pub struct TelekinesisApp {
     pub(crate) settings_defender_auto: bool,
     #[cfg(target_os = "linux")]
     lutris_modal: Option<LutrisImportModalState>,
+    pub(crate) defender_status: DefenderComputerStatus,
+    pub(crate) defender_exclusions: Vec<DefenderExclusionRecord>,
+    pub(crate) quarantine_alerts: Vec<QuarantineAlert>,
+    defender_consent: Option<DefenderConsentState>,
+    #[cfg(target_os = "linux")]
+    pub(crate) cpuid_audit: Option<CpuidAuditReport>,
+    #[cfg(target_os = "linux")]
+    pub(crate) linuwux_version: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub(crate) umip_cmd: String,
+    #[cfg(target_os = "linux")]
+    pub(crate) umip_modal_open: bool,
 
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
@@ -121,6 +149,13 @@ impl TelekinesisApp {
                 _ => {}
             }
         }
+
+        #[cfg(target_os = "linux")]
+        let _ = backend.cmd_tx.try_send(BackendCommand::RefreshCpuidAudit);
+        #[cfg(target_os = "windows")]
+        let _ = backend
+            .cmd_tx
+            .try_send(BackendCommand::RefreshDefenderState);
 
         Self {
             backend,
@@ -173,6 +208,18 @@ impl TelekinesisApp {
             settings_defender_auto: true,
             #[cfg(target_os = "linux")]
             lutris_modal: None,
+            defender_status: DefenderComputerStatus::default(),
+            defender_exclusions: Vec::new(),
+            quarantine_alerts: Vec::new(),
+            defender_consent: None,
+            #[cfg(target_os = "linux")]
+            cpuid_audit: None,
+            #[cfg(target_os = "linux")]
+            linuwux_version: None,
+            #[cfg(target_os = "linux")]
+            umip_cmd: String::new(),
+            #[cfg(target_os = "linux")]
+            umip_modal_open: false,
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -300,6 +347,27 @@ impl TelekinesisApp {
                         selected,
                         prefix_mode: PrefixImportMode::InPlace,
                     });
+                }
+                UiEvent::DefenderStateLoaded {
+                    status,
+                    exclusions,
+                    alerts,
+                } => {
+                    self.defender_status = status;
+                    self.defender_exclusions = exclusions;
+                    if !alerts.is_empty() {
+                        self.quarantine_alerts = alerts;
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                UiEvent::CpuidAuditLoaded {
+                    report,
+                    linuwux_version,
+                    umip_cmd,
+                } => {
+                    self.cpuid_audit = Some(report);
+                    self.linuwux_version = linuwux_version;
+                    self.umip_cmd = umip_cmd;
                 }
             }
         }
@@ -797,36 +865,275 @@ impl TelekinesisApp {
         #[cfg(target_os = "windows")]
         {
             ui.add_space(10.0);
-            let def = self.defender_cache.get(&game.game_id);
-            let excluded = def.is_some_and(|d| d.path_excluded);
+            let is_excluded = self.defender_exclusions.iter().any(|e| {
+                game.install_dir.starts_with(&e.target_path) || e.target_path == game.install_dir
+            }) || self
+                .defender_cache
+                .get(&game.game_id)
+                .is_some_and(|d| d.path_excluded);
             Frame::new()
                 .fill(theme::INSET_BG)
                 .corner_radius(theme::RADIUS_INSET)
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Windows Defender")
-                                .size(theme::FONT_SECTION)
+                            RichText::new("WINDOWS DEFENDER")
+                                .size(11.0)
                                 .strong()
-                                .color(theme::TEXT_SECTION),
+                                .color(theme::TEXT_FAINT),
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button(if excluded {
-                                    "Remove Exclusion"
-                                } else {
-                                    "Add Exclusion"
-                                })
-                                .clicked()
-                            {
-                                self.send_cmd(BackendCommand::SetDefenderExclusion {
-                                    game_id: game.game_id.clone(),
-                                    path: game.install_dir.clone(),
-                                    exclude: !excluded,
-                                });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if is_excluded {
+                                widgets::status_pill(
+                                    ui,
+                                    "Excluded",
+                                    theme::BADGE_OK_BG,
+                                    theme::BADGE_OK_FG,
+                                );
+                            } else {
+                                widgets::status_pill(
+                                    ui,
+                                    "Not Excluded",
+                                    theme::CONTROL_BG,
+                                    theme::TEXT_MUTED,
+                                );
                             }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::secondary_button(
+                                    ui,
+                                    None,
+                                    if is_excluded {
+                                        "Remove Exclusion"
+                                    } else {
+                                        "Exclude Folder"
+                                    },
+                                    None,
+                                    26.0,
+                                )
+                                .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::SetDefenderExclusion {
+                                        game_id: game.game_id.clone(),
+                                        path: game.install_dir.clone(),
+                                        exclude: !is_excluded,
+                                    });
+                                }
+                            });
                         });
+
+                        if let Some(alert) = self
+                            .quarantine_alerts
+                            .iter()
+                            .find(|a| {
+                                a.file_path.starts_with(&game.install_dir)
+                                    || game.install_dir.starts_with(&a.file_path)
+                            })
+                            .cloned()
+                        {
+                            ui.add_space(8.0);
+                            Frame::new()
+                                .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+                                .stroke(Stroke::new(1.0_f32, theme::CORAL_BG))
+                                .corner_radius(theme::RADIUS_CONTROL)
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Quarantined: {}",
+                                                alert.file_path.display()
+                                            ))
+                                            .size(11.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.add_space(6.0);
+                                        if widgets::primary_button(
+                                            ui,
+                                            None,
+                                            "Restore & Exclude",
+                                            None,
+                                            26.0,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.send_cmd(BackendCommand::RestoreQuarantine {
+                                                game_id: game.game_id.clone(),
+                                                threat_name: alert.threat_name,
+                                                file_path: alert.file_path,
+                                            });
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                });
+        }
+
+        #[cfg(target_os = "linux")]
+        if game.platform == GamePlatform::WindowsProton {
+            ui.add_space(10.0);
+            Frame::new()
+                .fill(theme::INSET_BG)
+                .corner_radius(theme::RADIUS_INSET)
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("CPUID / HYPERVISOR BYPASS")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::TEXT_FAINT),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if game.linuwux_config.enabled {
+                                    let ready = self
+                                        .cpuid_audit
+                                        .as_ref()
+                                        .is_some_and(|a| a.is_linuwux_ready());
+                                    if ready {
+                                        widgets::status_pill(
+                                            ui,
+                                            "LinUwUx Active",
+                                            theme::BADGE_OK_BG,
+                                            theme::BADGE_OK_FG,
+                                        );
+                                    } else {
+                                        widgets::status_pill(
+                                            ui,
+                                            "Action Required",
+                                            theme::GOLD_TINT_BG,
+                                            theme::ACCENT_TELEMETRY,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let mut changed = false;
+                        if widgets::toggle_switch(
+                            ui,
+                            &mut game.linuwux_config.enabled,
+                            "Enable LinUwUx.so LD_PRELOAD",
+                        )
+                        .clicked()
+                        {
+                            changed = true;
+                        }
+                        if game.linuwux_config.enabled {
+                            ui.add_space(4.0);
+                            if let Some(ref audit) = self.cpuid_audit {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if audit.umip_active {
+                                            "UMIP: Enabled (Needs clearcpuid=umip)"
+                                        } else {
+                                            "UMIP: Disabled (Ready)"
+                                        })
+                                        .size(11.5)
+                                        .color(if audit.umip_active {
+                                            theme::ACCENT_TELEMETRY
+                                        } else {
+                                            theme::BADGE_OK_FG
+                                        }),
+                                    );
+                                    if audit.umip_active
+                                        && widgets::secondary_button(
+                                            ui,
+                                            None,
+                                            "Disable UMIP...",
+                                            None,
+                                            24.0,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.umip_modal_open = true;
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(if audit.cpuid_fault_native {
+                                        "CPUID Faulting: Native Hardware"
+                                    } else {
+                                        "CPUID Faulting: DKMS Emulation"
+                                    })
+                                    .size(11.5)
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                if !audit.cpuid_fault_native
+                                    && widgets::toggle_switch(
+                                        ui,
+                                        &mut game.linuwux_config.manage_dkms_module,
+                                        "Auto-load DKMS on Launch",
+                                    )
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("INI Config: AutoLoad=false")
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                if widgets::secondary_button(
+                                    ui,
+                                    None,
+                                    "Re-patch .ini",
+                                    None,
+                                    24.0,
+                                )
+                                .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::RepatchLinuwuxIni {
+                                        game_id: game.game_id.clone(),
+                                    });
+                                }
+                            });
+
+                            let prefix_exists = game.prefix_path.join("pfx").exists();
+                            ui.add_enabled_ui(!prefix_exists, |ui| {
+                                if widgets::toggle_switch(
+                                    ui,
+                                    &mut game.linuwux_config.proton_avx,
+                                    "PROTON_AVX=1",
+                                )
+                                .clicked()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.label(
+                                RichText::new(
+                                    "Assassin's Creed Mirage only — changing after prefix creation invalidates tokens.",
+                                )
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                            );
+                            if widgets::toggle_switch(
+                                ui,
+                                &mut game.linuwux_config.syscall_hack,
+                                "LINUWUX_SYSCALL_HACK=1",
+                            )
+                            .clicked()
+                            {
+                                changed = true;
+                            }
+                            if widgets::toggle_switch(
+                                ui,
+                                &mut game.linuwux_config.win32u_free_guard,
+                                "LINUWUX_WIN32U_FREE_GUARD=1",
+                            )
+                            .clicked()
+                            {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+                        }
                     });
                 });
         }
@@ -3023,19 +3330,37 @@ impl TelekinesisApp {
                     .filter(|f| f.selected)
                     .map(|f| f.index)
                     .collect();
-                self.send_cmd(BackendCommand::StartInstall {
-                    title: resolved.title.clone(),
-                    source_uri: modal.source_input.trim().to_string(),
-                    staging_dir: modal.staging_dir.clone(),
-                    install_dir: modal.install_dir.clone(),
-                    auto_cleanup: modal.use_temp_staging,
-                    ram_cap_mb: ram_decision.effective_mb,
-                    selected_files,
-                    add_defender_exclusions: modal.add_defender_exclusions,
-                });
+                #[cfg(target_os = "windows")]
+                let ask_defender = self.settings.defender_prompt_mode
+                    == DefenderPromptMode::AskBeforeRepackInstalls;
+                #[cfg(not(target_os = "windows"))]
+                let ask_defender = false;
+
+                if ask_defender {
+                    self.defender_consent = Some(DefenderConsentState {
+                        title: resolved.title.clone(),
+                        source_uri: modal.source_input.trim().to_string(),
+                        staging_dir: modal.staging_dir.clone(),
+                        install_dir: modal.install_dir.clone(),
+                        auto_cleanup: modal.use_temp_staging,
+                        ram_cap_mb: ram_decision.effective_mb,
+                        selected_files,
+                    });
+                } else {
+                    self.send_cmd(BackendCommand::StartInstall {
+                        title: resolved.title.clone(),
+                        source_uri: modal.source_input.trim().to_string(),
+                        staging_dir: modal.staging_dir.clone(),
+                        install_dir: modal.install_dir.clone(),
+                        auto_cleanup: modal.use_temp_staging,
+                        ram_cap_mb: ram_decision.effective_mb,
+                        selected_files,
+                        add_defender_exclusions: modal.add_defender_exclusions,
+                    });
+                    self.nav.push(NavRoute::Downloads);
+                }
             }
             keep_open = false;
-            self.nav.push(NavRoute::Downloads);
         }
         if keep_open {
             self.preflight = Some(modal);
@@ -3322,6 +3647,224 @@ impl TelekinesisApp {
             self.lutris_modal = None;
         }
     }
+
+    fn render_defender_consent_modal(&mut self, ctx: &egui::Context) {
+        let Some(consent) = self.defender_consent.clone() else {
+            return;
+        };
+        let mut decision: Option<bool> = None;
+
+        egui::Window::new("Configure Windows Defender Exclusions?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(540.0, 360.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::CARD_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CARD)
+                    .inner_margin(Margin::same(24)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    icons::paint_glyph(
+                        ui.painter(),
+                        pos2(ui.cursor().min.x + 8.0, ui.cursor().min.y + 10.0),
+                        icons::SHIELD_CHECK,
+                        18.0,
+                        theme::ACCENT_TELEMETRY,
+                    );
+                    ui.add_space(22.0);
+                    ui.label(
+                        RichText::new("Configure Windows Defender Exclusions?")
+                            .size(theme::FONT_TITLE)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Adding these two folders prevents real-time scanning from throttling unarc.dll decompression or quarantining setup.exe and repacked binaries.",
+                    )
+                    .size(theme::FONT_BODY)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(14.0);
+
+                for (label, path, note) in [
+                    (
+                        "TEMPORARY STAGING DIRECTORY",
+                        &consent.staging_dir,
+                        "Prevents MsMpEng.exe from throttling decompression or quarantining setup.exe.",
+                    ),
+                    (
+                        "TARGET GAME DIRECTORY",
+                        &consent.install_dir,
+                        "Prevents false-positive quarantines on repacked executables and DLLs.",
+                    ),
+                ] {
+                    ui.label(
+                        RichText::new(label)
+                            .size(11.0)
+                            .strong()
+                            .color(theme::TEXT_FAINT),
+                    );
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(theme::INSET_BG)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(theme::RADIUS_CONTROL)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(468.0);
+                            ui.label(
+                                RichText::new(path.display().to_string())
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                        });
+                    ui.add_space(3.0);
+                    ui.label(RichText::new(note).size(11.5).color(theme::TEXT_MUTED));
+                    ui.add_space(10.0);
+                }
+
+                ui.label(
+                    RichText::new(
+                        "Clicking Allow & Continue opens one Windows Administrator (UAC) prompt. Telekinesis records both paths locally so you can inspect or remove them in Settings.",
+                    )
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(16.0);
+
+                ui.horizontal(|ui| {
+                    if widgets::secondary_button(
+                        ui,
+                        None,
+                        "Skip (Install Without Exclusions)",
+                        None,
+                        34.0,
+                    )
+                    .clicked()
+                    {
+                        decision = Some(false);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::primary_button(
+                            ui,
+                            Some(icons::CHECK),
+                            "Allow & Continue",
+                            None,
+                            34.0,
+                        )
+                        .clicked()
+                        {
+                            decision = Some(true);
+                        }
+                    });
+                });
+            });
+
+        if let Some(allow) = decision {
+            self.defender_consent = None;
+            if allow {
+                self.send_cmd(BackendCommand::AddDefenderExclusions {
+                    staging_dir: consent.staging_dir.clone(),
+                    install_dir: consent.install_dir.clone(),
+                    owner_id: consent.title.clone(),
+                });
+            } else {
+                self.toast_text = Some("Defender exclusions skipped".to_string());
+            }
+            self.send_cmd(BackendCommand::StartInstall {
+                title: consent.title,
+                source_uri: consent.source_uri,
+                staging_dir: consent.staging_dir,
+                install_dir: consent.install_dir,
+                auto_cleanup: consent.auto_cleanup,
+                ram_cap_mb: consent.ram_cap_mb,
+                selected_files: consent.selected_files,
+                add_defender_exclusions: allow,
+            });
+            self.nav.push(NavRoute::Downloads);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn render_umip_modal(&mut self, ctx: &egui::Context) {
+        if !self.umip_modal_open {
+            return;
+        }
+        let mut close = false;
+        let cmd = self.umip_cmd.clone();
+
+        egui::Window::new("Disable UMIP in Bootloader")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(520.0, 220.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::CARD_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CARD)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Disable UMIP in Bootloader")
+                        .size(theme::FONT_TITLE)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Telekinesis will run the following command via pkexec to append clearcpuid=umip to your kernel parameters:",
+                    )
+                    .size(12.0)
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+                Frame::new()
+                    .fill(theme::INSET_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CONTROL)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(452.0);
+                        ui.label(RichText::new(&cmd).size(11.5).color(theme::TEXT_PRIMARY));
+                    });
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if widgets::secondary_button(ui, None, "Cancel", None, 32.0).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::primary_button(
+                            ui,
+                            Some(icons::CHECK),
+                            "Apply & Reboot Later",
+                            None,
+                            32.0,
+                        )
+                        .clicked()
+                        {
+                            self.send_cmd(BackendCommand::RunUmipBootloaderSetup {
+                                command: cmd.clone(),
+                            });
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if close {
+            self.umip_modal_open = false;
+        }
+    }
 }
 
 impl eframe::App for TelekinesisApp {
@@ -3366,6 +3909,9 @@ impl eframe::App for TelekinesisApp {
         self.render_deps_modal(&ctx);
         #[cfg(target_os = "linux")]
         self.render_lutris_modal(&ctx);
+        self.render_defender_consent_modal(&ctx);
+        #[cfg(target_os = "linux")]
+        self.render_umip_modal(&ctx);
         self.handle_screenshot_hook(&ctx);
     }
 }

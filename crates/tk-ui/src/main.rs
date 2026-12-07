@@ -12,6 +12,12 @@ use app::TelekinesisApp;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--elevated-defender") {
+        let code = tk_platform::defender::DefenderManager::run_elevated_cli(&args[pos + 1..]);
+        std::process::exit(code);
+    }
+
     tracing_subscriber::fmt::init();
 
     let screenshot_path = std::env::args()

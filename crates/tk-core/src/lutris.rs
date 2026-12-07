@@ -323,6 +323,7 @@ pub fn convert_lutris_game(
         ld_preload: item.ld_preload.clone(),
         ld_library_path: item.ld_library_path.clone(),
         lutris_slug: Some(item.slug.clone()),
+        linuwux_config: Default::default(),
     })
 }
 

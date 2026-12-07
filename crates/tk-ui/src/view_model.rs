@@ -291,6 +291,7 @@ mod tests {
             ld_preload: None,
             ld_library_path: None,
             lutris_slug: None,
+            linuwux_config: Default::default(),
         }
     }
 
