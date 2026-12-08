@@ -846,7 +846,8 @@ impl TelekinesisApp {
                                 32.0,
                             );
                             filter_btn_rect = resp.rect;
-                            if resp.clicked() {
+                            let filter_btn_clicked = resp.clicked();
+                            if filter_btn_clicked {
                                 self.filter_popover_open = !self.filter_popover_open;
                             }
 
@@ -860,28 +861,6 @@ impl TelekinesisApp {
                             }
                             if grid_resp.clicked() {
                                 self.view_mode = ViewMode::Grid;
-                            }
-
-                            if self.view_mode == ViewMode::Grid {
-                                ui.add_space(4.0);
-                                let slider_resp = ui
-                                    .add_sized(
-                                        vec2(92.0, 20.0),
-                                        egui::Slider::new(
-                                            &mut self.settings.library_tile_width,
-                                            140.0..=280.0,
-                                        )
-                                        .show_value(false),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Tile width: {} px (Ctrl + Scroll)",
-                                        self.settings.library_tile_width.round() as i32
-                                    ));
-                                if slider_resp.drag_stopped() {
-                                    self.send_cmd(BackendCommand::SaveSettings(
-                                        self.settings.clone(),
-                                    ));
-                                }
                             }
 
                             widgets::pill_search_bar(
@@ -1022,14 +1001,14 @@ impl TelekinesisApp {
                     if zoom_delta.abs() > 0.1 {
                         self.settings.library_tile_width = (self.settings.library_tile_width
                             + zoom_delta * 0.25)
-                            .clamp(140.0, 280.0);
+                            .clamp(130.0, 260.0);
                         self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
                     }
                 }
             });
 
         if self.filter_popover_open {
-            egui::Area::new(egui::Id::new("library_filter_popover"))
+            let area_resp = egui::Area::new(egui::Id::new("library_filter_popover"))
                 .order(egui::Order::Foreground)
                 .pivot(Align2::RIGHT_TOP)
                 .fixed_pos(pos2(filter_btn_rect.max.x, filter_btn_rect.max.y + 6.0))
@@ -1041,6 +1020,23 @@ impl TelekinesisApp {
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
                             ui.set_width(220.0);
+                            ui.label(
+                                RichText::new("Card Size")
+                                    .size(theme::FONT_SECTION)
+                                    .strong()
+                                    .color(theme::TEXT_SECTION),
+                            );
+                            let slider_resp = ui.add(
+                                egui::Slider::new(
+                                    &mut self.settings.library_tile_width,
+                                    130.0..=260.0,
+                                )
+                                .suffix(" px"),
+                            );
+                            if slider_resp.drag_stopped() {
+                                self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
+                            }
+                            ui.separator();
                             ui.label(
                                 RichText::new("Sort By")
                                     .size(theme::FONT_SECTION)
@@ -1103,6 +1099,15 @@ impl TelekinesisApp {
                             }
                         });
                 });
+            let clicked_toggle = ctx.input(|i| {
+                i.pointer.primary_clicked()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| filter_btn_rect.contains(p))
+            });
+            if !clicked_toggle && area_resp.response.clicked_elsewhere() {
+                self.filter_popover_open = false;
+            }
         }
     }
 
@@ -1715,8 +1720,8 @@ impl TelekinesisApp {
                                             ui,
                                             &dl_vec,
                                             &wr_vec,
-                                            vec2(full_w, 52.0),
-                                            theme::ACCENT_SECONDARY,
+                                            vec2(full_w, 64.0),
+                                            theme::ACCENT_PRIMARY,
                                             theme::ACCENT_TELEMETRY,
                                             "Download & Unpack",
                                             &format!(
@@ -1730,7 +1735,7 @@ impl TelekinesisApp {
                                             ui,
                                             &ul_vec,
                                             &[],
-                                            vec2(full_w, 52.0),
+                                            vec2(full_w, 64.0),
                                             theme::STATUS_OK,
                                             theme::STATUS_OK,
                                             "Upload (Active / Seed)",
@@ -2261,8 +2266,8 @@ impl TelekinesisApp {
         let mut trigger_install = false;
 
         let screen_rect = ctx.content_rect();
-        let modal_w = (screen_rect.width() - 48.0).clamp(480.0, 900.0);
-        let modal_h = (screen_rect.height() - 48.0).clamp(360.0, 560.0);
+        let modal_w = (screen_rect.width() - 48.0).clamp(480.0, 920.0);
+        let modal_h = (screen_rect.height() - 48.0).clamp(360.0, 580.0);
 
         let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
         egui::Window::new("Add Repack")
@@ -2353,32 +2358,30 @@ impl TelekinesisApp {
                         .filter(|f| f.selected)
                         .map(|f| f.size_bytes)
                         .sum();
+                    let total_all: u64 = modal.files.iter().map(|f| f.size_bytes).sum();
                     let free_space = self
                         .drives
                         .first()
                         .map(|d| format_bytes(d.available_bytes))
                         .unwrap_or_else(|| "Unknown".to_string());
 
-                    let footer_reserve = 46.0;
-                    let body_h = (ui.available_height() - footer_reserve).max(180.0);
-                    let body_w = ui.available_width();
-                    let left_w = (body_w * 0.52 - 8.0).max(260.0);
-                    let right_w = (body_w - left_w - 16.0).max(240.0);
+                    let footer_reserve = 42.0;
+                    let body_h = (ui.available_height() - footer_reserve).max(160.0);
 
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-
-                        // Left Column (~52%): Configuration & Verification
-                        ui.allocate_ui_with_layout(
-                            vec2(left_w, body_h),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width(left_w);
-                                ScrollArea::vertical()
-                                    .id_salt("pf_left_scroll")
-                                    .max_height(body_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
+                    ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
+                        egui_extras::StripBuilder::new(ui)
+                            .size(egui_extras::Size::relative(0.52))
+                            .size(egui_extras::Size::exact(12.0))
+                            .size(egui_extras::Size::remainder())
+                            .horizontal(|mut strip| {
+                                strip.cell(|ui| {
+                                    let left_w = ui.available_width();
+                                    ScrollArea::vertical()
+                                        .id_salt("pf_left_scroll")
+                                        .max_height(body_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.set_width(left_w);
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(&resolved.title)
@@ -2583,20 +2586,23 @@ impl TelekinesisApp {
                                                 });
                                         });
                                     });
-                            },
-                        );
+                                });
 
-                        // Right Column (~48%): Full-height bordered Repack File & Optional Pack Selector
-                        Frame::new()
-                            .fill(theme::INSET_BG)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(theme::RADIUS_CONTROL)
-                            .inner_margin(Margin::same(14))
-                            .show(ui, |ui| {
-                                let panel_inner_w = (right_w - 28.0).max(200.0);
-                                let panel_inner_h = (body_h - 28.0).max(140.0);
-                                ui.set_width(panel_inner_w);
-                                ui.set_height(panel_inner_h);
+                                strip.empty();
+
+                                // Right Pane: Dedicated Full-Height File & Optional Pack Selector
+                                strip.cell(|ui| {
+                                    let right_w = ui.available_width();
+                                    Frame::new()
+                                        .fill(theme::INSET_BG)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(theme::RADIUS_CONTROL)
+                                        .inner_margin(Margin::same(12))
+                                        .show(ui, |ui| {
+                                            let panel_inner_w = (right_w - 24.0).max(160.0);
+                                            let panel_inner_h = (body_h - 24.0).max(120.0);
+                                            ui.set_width(panel_inner_w);
+                                            ui.set_height(panel_inner_h);
 
                                 let mut all_opt = modal
                                     .files
@@ -2635,8 +2641,9 @@ impl TelekinesisApp {
                                 };
                                 ui.label(
                                     RichText::new(format!(
-                                        "{lang_summary} · {}",
-                                        format_bytes(total_selected)
+                                        "{lang_summary} · {} / {}",
+                                        format_bytes(total_selected),
+                                        format_bytes(total_all)
                                     ))
                                     .size(theme::FONT_CAPTION)
                                     .color(theme::TEXT_MUTED),
@@ -2647,11 +2654,13 @@ impl TelekinesisApp {
 
                                 let list_h = ui.available_height().max(80.0);
                                 ScrollArea::vertical()
-                                    .id_salt("pf_files_scroll")
+                                    .id_salt("repack_files_scroll")
                                     .max_height(list_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.set_width(panel_inner_w);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
                                         for f in &mut modal.files {
                                             let is_core = matches!(
                                                 f.category,
@@ -2704,16 +2713,21 @@ impl TelekinesisApp {
                                                 );
                                             });
                                         }
+                                        });
                                     });
                             });
+                            });
+                        });
                     });
 
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
                     ui.separator();
-                    ui.add_space(6.0);
                     let can_install =
                         !resolved.verification.has_warning() || modal.unverified_acknowledged;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 34.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_enabled_ui(can_install, |ui| {
                             if widgets::primary_button(
@@ -2733,7 +2747,8 @@ impl TelekinesisApp {
                         {
                             keep_open = false;
                         }
-                    });
+                        },
+                    );
                 }
             });
 

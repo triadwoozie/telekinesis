@@ -72,7 +72,17 @@ pub fn classify_torrent_file(
         let label = title_case_slug(rest);
         let auto_selected = preferred_languages.iter().any(|pref| {
             let p = pref.trim().to_ascii_lowercase();
-            p == code || (p == "en" && code == "english") || code.starts_with(&p)
+            p == "all"
+                || p == code
+                || (p == "en" && code == "english")
+                || (p == "spanish-latin"
+                    && (code == "mexican" || code == "latam" || code.contains("latin")))
+                || (p == "portuguese-brazil"
+                    && (code == "brazilian" || code == "pt-br" || code.contains("brazil")))
+                || (p == "chinese-simplified"
+                    && (code == "simplified-chinese" || code == "chs" || code == "chinese"))
+                || (p == "chinese-traditional" && (code == "traditional-chinese" || code == "cht"))
+                || code.starts_with(&p)
         });
         (FitGirlFileCategory::Language { code, label }, auto_selected)
     } else if let Some(rest) = file_name

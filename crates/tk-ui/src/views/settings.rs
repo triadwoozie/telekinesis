@@ -4,8 +4,8 @@ use crate::backend::BackendCommand;
 use crate::widgets;
 use crate::{icons, theme};
 use eframe::egui::{
-    self, Align, Color32, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    self, Align, Color32, FontId, Frame, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 #[cfg(target_os = "windows")]
 use tk_core::DefenderPromptMode;
@@ -143,29 +143,53 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                             const LANG_OPTIONS: &[(&str, &str)] = &[
                                 ("English", "english"),
                                 ("Japanese", "japanese"),
+                                ("Russian", "russian"),
                                 ("French", "french"),
                                 ("German", "german"),
-                                ("Spanish", "spanish"),
+                                ("Spanish (Spain)", "spanish"),
+                                ("Spanish (Latin America)", "spanish-latin"),
                                 ("Italian", "italian"),
                                 ("Portuguese (Brazil)", "portuguese-brazil"),
-                                ("Russian", "russian"),
                                 ("Korean", "korean"),
                                 ("Chinese (Simplified)", "chinese-simplified"),
                                 ("Chinese (Traditional)", "chinese-traditional"),
                                 ("Polish", "polish"),
-                                ("All Languages", "all"),
+                                ("Arabic", "arabic"),
+                                ("Turkish", "turkish"),
+                                ("Ukrainian", "ukrainian"),
                             ];
-                            let norm_lang = app.preferred_lang_buf.trim().to_ascii_lowercase();
-                            let lang_choice = LANG_OPTIONS
+                            let mut selected_codes: Vec<String> = app
+                                .preferred_lang_buf
+                                .split(',')
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let selected_labels: Vec<&str> = LANG_OPTIONS
                                 .iter()
-                                .find(|(_, v)| *v == norm_lang)
-                                .map(|(l, _)| *l)
-                                .unwrap_or("Custom...");
+                                .filter(|(_, code)| selected_codes.iter().any(|c| c == code))
+                                .map(|(label, _)| *label)
+                                .collect();
+                            let lang_summary = if selected_labels.is_empty() {
+                                if selected_codes.iter().any(|c| c == "all") {
+                                    "All Languages".to_string()
+                                } else {
+                                    "Select languages...".to_string()
+                                }
+                            } else if selected_labels.len() <= 2 {
+                                selected_labels.join(", ")
+                            } else {
+                                format!(
+                                    "{}, {} +{} more",
+                                    selected_labels[0],
+                                    selected_labels[1],
+                                    selected_labels.len() - 2
+                                )
+                            };
                             let mut changed = false;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 let (dd_rect, dd_resp) =
-                                    ui.allocate_exact_size(vec2(260.0, 32.0), Sense::click());
+                                    ui.allocate_exact_size(vec2(320.0, 32.0), Sense::click());
                                 let popup_id = ui.make_persistent_id("settings_lang_popup");
                                 let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
                                 let p = ui.painter();
@@ -194,7 +218,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 p.text(
                                     pos2(dd_rect.min.x + 12.0, dd_rect.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    lang_choice,
+                                    &lang_summary,
                                     theme::body_font(),
                                     theme::TEXT_PRIMARY,
                                 );
@@ -214,46 +238,39 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 }
                                 egui::Popup::from_toggle_button_response(&dd_resp)
                                     .id(popup_id)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                     .show(|ui| {
-                                        ui.set_min_width(244.0);
-                                        for &(label, value) in LANG_OPTIONS {
-                                            if ui
-                                                .selectable_label(lang_choice == label, label)
-                                                .clicked()
-                                            {
-                                                app.preferred_lang_buf = value.to_string();
-                                                changed = true;
-                                            }
-                                        }
-                                        if ui
-                                            .selectable_label(
-                                                lang_choice == "Custom...",
-                                                "Custom...",
-                                            )
-                                            .clicked()
-                                            && lang_choice != "Custom..."
-                                        {
-                                            app.preferred_lang_buf =
-                                                "english, japanese".to_string();
-                                            changed = true;
-                                        }
+                                        ui.set_min_width(304.0);
+                                        ScrollArea::vertical()
+                                            .id_salt("settings_lang_scroll")
+                                            .max_height(260.0)
+                                            .show(ui, |ui| {
+                                                for &(label, value) in LANG_OPTIONS {
+                                                    let mut active =
+                                                        selected_codes.iter().any(|c| c == value);
+                                                    if ui.checkbox(&mut active, label).changed() {
+                                                        if active {
+                                                            if !selected_codes
+                                                                .iter()
+                                                                .any(|c| c == value)
+                                                            {
+                                                                selected_codes
+                                                                    .push(value.to_string());
+                                                            }
+                                                        } else {
+                                                            selected_codes.retain(|c| c != value);
+                                                        }
+                                                        app.preferred_lang_buf =
+                                                            selected_codes.join(", ");
+                                                        changed = true;
+                                                    }
+                                                }
+                                            });
                                     });
-
-                                if lang_choice == "Custom..."
-                                    && ui
-                                        .add_sized(
-                                            vec2(220.0, 32.0),
-                                            egui::TextEdit::singleline(&mut app.preferred_lang_buf)
-                                                .margin(Margin::symmetric(12, 6)),
-                                        )
-                                        .changed()
-                                {
-                                    changed = true;
-                                }
                             });
                             helper_caption(
                                 ui,
-                                "Selective repack download filter for voice and text archives.",
+                                "Selective repack download filter for voice and text archives (multi-select).",
                             );
 
                             // 2. UNPACK RAM CAP

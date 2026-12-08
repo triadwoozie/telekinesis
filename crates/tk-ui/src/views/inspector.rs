@@ -150,6 +150,41 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             .spawn();
         }
     });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let has_cover = game.cover_path.is_some();
+        let edit_w = if has_cover {
+            (ui.available_width() - 68.0 - 6.0).max(100.0)
+        } else {
+            ui.available_width()
+        };
+        if widgets::secondary_button(
+            ui,
+            Some(icons::PACKAGE),
+            "Set Custom Cover Art...",
+            Some(edit_w),
+            26.0,
+        )
+        .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+        {
+            game.cover_path = Some(path.clone());
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.cover_path = Some(path);
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+        }
+        if has_cover && widgets::secondary_button(ui, None, "Reset", Some(68.0), 26.0).clicked() {
+            game.cover_path = None;
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.cover_path = None;
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+        }
+    });
 
     #[cfg(target_os = "linux")]
     if game.platform == GamePlatform::WindowsProton {

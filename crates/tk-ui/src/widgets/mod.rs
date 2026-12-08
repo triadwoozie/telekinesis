@@ -610,33 +610,80 @@ pub fn dual_area_sparkline(
         Stroke::new(1.0_f32, theme::BORDER),
         StrokeKind::Inside,
     );
-    p.text(
-        pos2(rect.min.x + 10.0, rect.min.y + 8.0),
-        Align2::LEFT_TOP,
-        title,
-        theme::caption_font(),
-        theme::TEXT_MUTED,
-    );
-    p.text(
-        pos2(rect.max.x - 10.0, rect.min.y + 8.0),
-        Align2::RIGHT_TOP,
-        readout,
+
+    let readout_galley = p.layout_no_wrap(
+        readout.to_string(),
         FontId::monospace(theme::FONT_CAPTION),
         theme::TEXT_PRIMARY,
     );
+    let readout_w = readout_galley.size().x;
+    p.galley(
+        pos2(rect.max.x - 10.0 - readout_w, rect.min.y + 8.0),
+        readout_galley,
+        theme::TEXT_PRIMARY,
+    );
+
+    let title_max_x = (rect.max.x - readout_w - 20.0).max(rect.min.x + 24.0);
+    let title_clip = Rect::from_min_max(
+        pos2(rect.min.x + 10.0, rect.min.y + 4.0),
+        pos2(title_max_x, rect.min.y + 24.0),
+    );
+    let title_galley =
+        p.layout_no_wrap(title.to_string(), theme::caption_font(), theme::TEXT_MUTED);
+    p.with_clip_rect(title_clip).galley(
+        pos2(rect.min.x + 10.0, rect.min.y + 8.0),
+        title_galley,
+        theme::TEXT_MUTED,
+    );
 
     let plot = Rect::from_min_max(
-        pos2(rect.min.x + 6.0, rect.min.y + 26.0),
-        pos2(rect.max.x - 6.0, rect.max.y - 6.0),
+        pos2(rect.min.x + 8.0, rect.min.y + 28.0),
+        pos2(rect.max.x - 8.0, rect.max.y - 6.0),
     );
+    if plot.width() <= 4.0 || plot.height() <= 4.0 {
+        return;
+    }
+
     let max_val = primary
         .iter()
         .chain(secondary.iter())
         .copied()
         .fold(1.0_f32, f32::max);
 
+    let grid_stroke = Stroke::new(
+        1.0_f32,
+        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14),
+    );
+    for frac in [0.0_f32, 0.5, 1.0] {
+        let y = plot.max.y - frac * plot.height();
+        p.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], grid_stroke);
+    }
+    p.text(
+        pos2(plot.max.x - 2.0, plot.min.y + 1.0),
+        Align2::RIGHT_TOP,
+        format!("{max_val:.1} MB/s"),
+        FontId::monospace(9.5),
+        Color32::from_rgba_unmultiplied(0xb4, 0xb4, 0xbc, 120),
+    );
+
     draw_series(p, plot, secondary, max_val, secondary_color);
     draw_series(p, plot, primary, max_val, primary_color);
+}
+
+fn catmull_rom(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let x = 0.5
+        * ((2.0 * p1.x)
+            + (-p0.x + p2.x) * t
+            + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
+            + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3);
+    let y = 0.5
+        * ((2.0 * p1.y)
+            + (-p0.y + p2.y) * t
+            + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
+            + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3);
+    pos2(x, y)
 }
 
 fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Color32) {
@@ -644,7 +691,7 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
         return;
     }
     let count = samples.len();
-    let pts: Vec<egui::Pos2> = samples
+    let raw_pts: Vec<Pos2> = samples
         .iter()
         .enumerate()
         .map(|(i, &val)| {
@@ -654,11 +701,50 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
         })
         .collect();
 
-    let mut poly = Vec::with_capacity(pts.len() + 2);
-    poly.push(pos2(plot.min.x, plot.max.y));
-    poly.extend(pts.iter().copied());
-    poly.push(pos2(plot.max.x, plot.max.y));
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
-    p.add(Shape::convex_polygon(poly, fill, Stroke::NONE));
-    p.add(Shape::line(pts, Stroke::new(1.5_f32, color)));
+    let mut smooth_pts = Vec::with_capacity(raw_pts.len() * 4);
+    for i in 0..raw_pts.len() - 1 {
+        let p0 = raw_pts[i.saturating_sub(1)];
+        let p1 = raw_pts[i];
+        let p2 = raw_pts[i + 1];
+        let p3 = raw_pts[(i + 2).min(raw_pts.len() - 1)];
+        for step in 0..4 {
+            let t = step as f32 / 4.0;
+            let pt = catmull_rom(p0, p1, p2, p3, t);
+            smooth_pts.push(pos2(
+                pt.x.clamp(plot.min.x, plot.max.x),
+                pt.y.clamp(plot.min.y, plot.max.y),
+            ));
+        }
+    }
+    if let Some(&last) = raw_pts.last() {
+        smooth_pts.push(last);
+    }
+
+    // Translucent vertical gradient area fill underneath
+    let top_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56);
+    let bot_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 4);
+    let mut mesh = egui::Mesh::default();
+    for (idx, &pt) in smooth_pts.iter().enumerate() {
+        mesh.colored_vertex(pt, top_col);
+        mesh.colored_vertex(pos2(pt.x, plot.max.y), bot_col);
+        if idx > 0 {
+            let base = (idx as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 2, base + 1);
+            mesh.add_triangle(base + 1, base + 2, base + 3);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+    p.add(Shape::line(
+        smooth_pts.clone(),
+        Stroke::new(1.75_f32, color),
+    ));
+
+    if let Some(&end_pt) = smooth_pts.last() {
+        p.circle_filled(
+            end_pt,
+            5.0,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 64),
+        );
+        p.circle_filled(end_pt, 2.5, color);
+    }
 }

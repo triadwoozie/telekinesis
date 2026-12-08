@@ -3,8 +3,8 @@ use crate::backend::BackendCommand;
 use crate::view_model::InspectorTab;
 use crate::{icons, theme};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
 };
 #[cfg(not(target_os = "linux"))]
 use tk_core::GameEntry;
@@ -23,9 +23,9 @@ pub struct PosterGridMetrics {
 }
 
 /// Computes exact 2:3 vertical poster card dimensions dynamically from the available grid width
-/// and target tile width (`140.0..=280.0`).
+/// and target tile width (`130.0..=260.0`), with zero footer strip under the cover.
 pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> PosterGridMetrics {
-    let target = target_tile_w.clamp(140.0, 280.0);
+    let target = target_tile_w.clamp(130.0, 260.0);
     let gutter = 14.0;
     let cols = ((avail_width + gutter) / (target + gutter))
         .floor()
@@ -34,14 +34,14 @@ pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> Post
         .floor()
         .max(100.0);
     let cover_h = (cover_w * 1.5).round();
-    let footer_h = 32.0;
+    let footer_h = 0.0;
     PosterGridMetrics {
         cols,
         gutter,
         cover_w,
         cover_h,
         footer_h,
-        total_card_h: cover_h + footer_h,
+        total_card_h: cover_h,
     }
 }
 
@@ -93,10 +93,6 @@ pub fn render_cover_card(
     let cover_rect = Rect::from_min_size(
         pos2(card_rect.min.x, card_rect.min.y + lift_y),
         vec2(metrics.cover_w, metrics.cover_h),
-    );
-    let footer_rect = Rect::from_min_max(
-        pos2(card_rect.min.x, card_rect.min.y + metrics.cover_h),
-        card_rect.max,
     );
 
     let radius = CornerRadius::same(8);
@@ -316,6 +312,29 @@ pub fn render_cover_card(
             });
             ui.close();
         }
+        if ui.button("Set Custom Cover Art...").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+            {
+                let mut updated = game.clone();
+                updated.cover_path = Some(path.clone());
+                if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                    g_mut.cover_path = Some(path);
+                }
+                app.send_cmd(BackendCommand::UpdateGameConfig(updated));
+            }
+            ui.close();
+        }
+        if game.cover_path.is_some() && ui.button("Reset Cover Art").clicked() {
+            let mut updated = game.clone();
+            updated.cover_path = None;
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.cover_path = None;
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(updated));
+            ui.close();
+        }
         if ui
             .button(RichText::new("Quick Delete").color(Color32::from_rgb(0x96, 0x44, 0x3a)))
             .clicked()
@@ -328,11 +347,6 @@ pub fn render_cover_card(
         }
     });
 
-    // Card footer: 8px top padding + single-line truncated 13px SemiBold title
-    let footer_inner = Rect::from_min_max(
-        pos2(footer_rect.min.x, footer_rect.min.y + 8.0),
-        footer_rect.max,
-    );
     #[cfg(target_os = "windows")]
     let runner_label = if is_running {
         "Running"
@@ -362,22 +376,9 @@ pub fn render_cover_card(
         .map(format_bytes)
         .unwrap_or_else(|| "—".to_string());
     resp.on_hover_text(format!(
-        "{}\nSize: {}\nPlaytime: {}",
-        runner_label, install_size, playtime_str
+        "{}\n{}\nSize: {}\nPlaytime: {}",
+        game.title, runner_label, install_size, playtime_str
     ));
-
-    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_inner), |ui| {
-        ui.set_width(metrics.cover_w);
-        ui.add(
-            Label::new(
-                RichText::new(&game.title)
-                    .size(13.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            )
-            .truncate(),
-        );
-    });
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -420,6 +421,8 @@ mod tests {
         let large_tiles = compute_poster_grid_metrics(1200.0, 260.0);
         assert_eq!(large_tiles.cols, 4);
         assert!(large_tiles.cover_w >= 260.0);
+        assert_eq!(large_tiles.footer_h, 0.0);
+        assert_eq!(large_tiles.total_card_h, large_tiles.cover_h);
     }
 
     #[test]
