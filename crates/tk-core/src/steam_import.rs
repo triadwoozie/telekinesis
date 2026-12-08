@@ -267,7 +267,7 @@ pub fn is_filtered_steam_app(app_id: u32, name: &str) -> bool {
         || lower == "steamvr"
 }
 
-fn default_steam_roots() -> Vec<PathBuf> {
+pub fn default_steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(target_os = "linux")]
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {

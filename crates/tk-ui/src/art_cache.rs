@@ -106,6 +106,11 @@ impl ArtCache {
         }
     }
 
+    /// Clears previously failed decode keys so updated or newly written cover files can retry.
+    pub fn clear_failed(&mut self) {
+        self.failed.clear();
+    }
+
     /// Returns a cached `TextureHandle` if already uploaded, or schedules a
     /// background decode/resize job without blocking the UI thread.
     pub fn get_or_request(

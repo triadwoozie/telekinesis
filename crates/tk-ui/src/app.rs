@@ -415,7 +415,10 @@ impl TelekinesisApp {
                     }
                 }
                 UiEvent::JobsUpdated(jobs) => self.jobs = jobs,
-                UiEvent::GamesUpdated(games) => self.games = games,
+                UiEvent::GamesUpdated(games) => {
+                    self.games = games;
+                    self.art_cache.clear_failed();
+                }
                 UiEvent::RunnersUpdated(runners) => self.runners = runners,
                 UiEvent::DependenciesLoaded { game_id, deps } => {
                     self.deps_cache.insert(game_id, deps);

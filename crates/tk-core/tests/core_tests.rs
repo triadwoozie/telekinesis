@@ -1502,3 +1502,64 @@ fn uninstall_game_keep_metadata_preserves_prefix_and_sets_flag() {
         vec!["fg-selective-english.bin".to_string()]
     );
 }
+
+#[test]
+fn steam_demo_and_edition_title_normalization() {
+    use tk_core::steam::strip_demo_and_edition_suffixes;
+
+    assert_eq!(
+        strip_demo_and_edition_suffixes("Persona 3 Reload Demo"),
+        "Persona 3 Reload"
+    );
+    assert_eq!(
+        strip_demo_and_edition_suffixes("Elden Ring - Definitive Edition"),
+        "Elden Ring"
+    );
+    assert_eq!(
+        strip_demo_and_edition_suffixes("Hades II (Open Beta)"),
+        "Hades II"
+    );
+    assert_eq!(
+        strip_demo_and_edition_suffixes("Cyberpunk 2077 [FitGirl Repack]"),
+        "Cyberpunk 2077"
+    );
+}
+
+#[test]
+fn local_steam_librarycache_cover_discovery() {
+    use tk_core::steam::find_local_steam_librarycache_cover_in_roots;
+
+    let mut vert_jpg = Vec::new();
+    image::DynamicImage::new_rgb8(2, 3)
+        .write_to(
+            &mut std::io::Cursor::new(&mut vert_jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let mut hdr_jpg = Vec::new();
+    image::DynamicImage::new_rgb8(4, 2)
+        .write_to(
+            &mut std::io::Cursor::new(&mut hdr_jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let steam_root = tmp.path().join("Steam");
+    let cache_dir = steam_root.join("appcache/librarycache");
+    std::fs::create_dir_all(cache_dir.join("999000")).unwrap();
+
+    let vertical = cache_dir.join("2161700_library_600x900.jpg");
+    let header_only = cache_dir.join("999000/header.jpg");
+    let header_also = cache_dir.join("2161700_header.jpg");
+    std::fs::write(&vertical, &vert_jpg).unwrap();
+    std::fs::write(&header_also, &hdr_jpg).unwrap();
+    std::fs::write(&header_only, &hdr_jpg).unwrap();
+
+    let found_vert =
+        find_local_steam_librarycache_cover_in_roots(2161700, std::slice::from_ref(&steam_root));
+    assert_eq!(found_vert.as_deref(), Some(vertical.as_path()));
+
+    let found_hdr = find_local_steam_librarycache_cover_in_roots(999000, &[steam_root]);
+    assert_eq!(found_hdr.as_deref(), Some(header_only.as_path()));
+}

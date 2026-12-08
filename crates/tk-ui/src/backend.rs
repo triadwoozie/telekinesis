@@ -1358,12 +1358,18 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let client = http_client.clone();
                             let p = paths.clone();
                             tokio::spawn(async move {
-                                let steam_art = tk_core::steam::resolve_steam_art_by_appid(
+                                let mut steam_art = tk_core::steam::resolve_steam_art_by_appid(
                                     &client, app_id, &p.art_dir,
                                 )
                                 .await
                                 .ok()
                                 .flatten();
+                                if steam_art.is_none() && !title.trim().is_empty() {
+                                    steam_art = resolve_steam_art(&client, &title, &p.art_dir)
+                                        .await
+                                        .ok()
+                                        .flatten();
+                                }
                                 let final_title = if title.trim().is_empty() {
                                     steam_art
                                         .as_ref()
@@ -1512,7 +1518,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 let detected_appid = steam_app_id.or_else(|| {
                                     tk_core::steam_import::detect_local_steam_appid(&game_dir)
                                 });
-                                let steam_art = if let Some(aid) = detected_appid {
+                                let mut steam_art = if let Some(aid) = detected_appid {
                                     tk_core::steam::resolve_steam_art_by_appid(
                                         &client, aid, &p.art_dir,
                                     )
@@ -1520,11 +1526,15 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     .ok()
                                     .flatten()
                                 } else {
-                                    resolve_steam_art(&client, &fallback_title, &p.art_dir)
-                                        .await
-                                        .ok()
-                                        .flatten()
+                                    None
                                 };
+                                if steam_art.is_none() {
+                                    steam_art =
+                                        resolve_steam_art(&client, &fallback_title, &p.art_dir)
+                                            .await
+                                            .ok()
+                                            .flatten();
+                                }
                                 let final_title = steam_art
                                     .as_ref()
                                     .map(|a| a.name.clone())
@@ -2053,12 +2063,82 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             }
                         }
                         BackendCommand::UpdateGameConfig(game) => {
-                            let g = db.lock().await;
-                            let _ = g.upsert_game(&game);
-                            let _ = event_tx
-                                .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
-                                .await;
+                            let prev_appid = {
+                                let g = db.lock().await;
+                                g.list_games()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|x| x.game_id == game.game_id)
+                                    .and_then(|x| x.steam_app_id)
+                            };
+                            {
+                                let g = db.lock().await;
+                                let _ = g.upsert_game(&game);
+                                let _ = event_tx
+                                    .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                                    .await;
+                            }
                             ctx.request_repaint();
+
+                            let appid_changed = game.steam_app_id != prev_appid;
+                            let cover_missing = game
+                                .cover_path
+                                .as_ref()
+                                .is_none_or(|p| !p.exists());
+                            if (appid_changed && game.steam_app_id.is_some()) || cover_missing {
+                                let db_c = Arc::clone(&db);
+                                let tx = event_tx.clone();
+                                let ctx_c = ctx.clone();
+                                let client = http_client.clone();
+                                let art_dir = paths.art_dir.clone();
+                                let game_id = game.game_id.clone();
+                                let steam_app_id = game.steam_app_id;
+                                let title = game.title.clone();
+                                tokio::spawn(async move {
+                                    let art = if let Some(aid) = steam_app_id {
+                                        match tk_core::steam::resolve_steam_art_by_appid(
+                                            &client, aid, &art_dir,
+                                        )
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        {
+                                            Some(a) => Some(a),
+                                            None => resolve_steam_art(&client, &title, &art_dir)
+                                                .await
+                                                .ok()
+                                                .flatten(),
+                                        }
+                                    } else {
+                                        resolve_steam_art(&client, &title, &art_dir)
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                    };
+                                    if let Some(art) = art {
+                                        let g = db_c.lock().await;
+                                        if let Some(mut updated) = g
+                                            .list_games()
+                                            .unwrap_or_default()
+                                            .into_iter()
+                                            .find(|x| x.game_id == game_id)
+                                        {
+                                            updated.cover_path = Some(art.cover_path);
+                                            updated.hero_path = Some(art.hero_path);
+                                            if updated.steam_app_id.is_none() {
+                                                updated.steam_app_id = Some(art.app_id);
+                                            }
+                                            let _ = g.upsert_game(&updated);
+                                            let _ = tx
+                                                .send(UiEvent::GamesUpdated(
+                                                    g.list_games().unwrap_or_default(),
+                                                ))
+                                                .await;
+                                            ctx_c.request_repaint();
+                                        }
+                                    }
+                                });
+                            }
                         }
                         BackendCommand::LoadGameDetails { game_id } => {
                             let (deps, snaps, game_opt) = {
@@ -3464,7 +3544,29 @@ async fn run_install_pipeline(
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
-    let steam_art = (&mut art_handle).await.ok().flatten();
+    let mut steam_art = (&mut art_handle).await.ok().flatten();
+    if steam_art.is_none()
+        && let Some(detected_aid) =
+            tk_core::steam_import::detect_local_steam_appid(&job.install_dir)
+    {
+        steam_art =
+            tk_core::steam::resolve_steam_art_by_appid(&http_client, detected_aid, &paths.art_dir)
+                .await
+                .ok()
+                .flatten();
+    }
+    if steam_art.is_none()
+        && let Some(prod_name) = pe_meta
+            .as_ref()
+            .and_then(|m| m.product_name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != job.title)
+    {
+        steam_art = resolve_steam_art(&http_client, prod_name, &paths.art_dir)
+            .await
+            .ok()
+            .flatten();
+    }
     let _ = &active_child_pids;
 
     #[cfg(target_os = "linux")]
