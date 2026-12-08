@@ -462,7 +462,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                                 replaced = true;
                             }
-                            let still_needs_vertical = game.cover_path.is_none()
+                            let cover_missing = game
+                                .cover_path
+                                .as_deref()
+                                .is_none_or(|p| !p.exists() || std::fs::metadata(p).is_ok_and(|m| m.len() == 0));
+                            let still_needs_vertical = cover_missing
                                 || (!replaced
                                     && game.cover_path.as_deref().is_some_and(is_landscape_image));
                             if still_needs_vertical {
@@ -480,14 +484,41 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
 
                         let mut updated_steam = false;
                         for mut game in needs_steam {
-                            if let Ok(Some(art)) =
-                                resolve_steam_art(&http_art, &game.title, &art_dir).await
+                            let had_existing_cover = game
+                                .cover_path
+                                .as_deref()
+                                .is_some_and(|p| p.exists() && std::fs::metadata(p).is_ok_and(|m| m.len() > 0));
+                            let resolved_art = if let Some(aid) = game.steam_app_id {
+                                match tk_core::steam::resolve_steam_art_by_appid(
+                                    &http_art, aid, &art_dir,
+                                )
+                                .await
+                                .ok()
+                                .flatten()
+                                {
+                                    Some(a) => Some(a),
+                                    None => resolve_steam_art(&http_art, &game.title, &art_dir)
+                                        .await
+                                        .ok()
+                                        .flatten(),
+                                }
+                            } else {
+                                resolve_steam_art(&http_art, &game.title, &art_dir)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                            };
+                            if let Some(art) = resolved_art
                                 && art.cover_path.exists()
-                                && !is_landscape_image(&art.cover_path)
+                                && (!had_existing_cover || !is_landscape_image(&art.cover_path))
                             {
-                                game.steam_app_id = Some(art.app_id);
+                                if game.steam_app_id.is_none() {
+                                    game.steam_app_id = Some(art.app_id);
+                                }
                                 game.cover_path = Some(art.cover_path);
-                                if game.hero_path.is_none() && art.hero_path.exists() {
+                                if game.hero_path.as_deref().is_none_or(|p| !p.exists())
+                                    && art.hero_path.exists()
+                                {
                                     game.hero_path = Some(art.hero_path);
                                 }
                                 let g = db_art.lock().await;
