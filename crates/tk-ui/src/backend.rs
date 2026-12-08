@@ -259,6 +259,7 @@ pub enum BackendCommand {
     ClearTemporaryDownloads,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     InitialState {

@@ -40,13 +40,23 @@ jobs:
           fi
       - name: Build release
         run: cargo build --release -p tk-ui
-      - name: Package Linux release binary
-        run: install -D -m 0755 target/release/telekinesis dist/telekinesis-linux-x86_64
-      - name: Upload Linux release artifact
+      - name: Package Linux portable & installer
+        run: |
+          mkdir -p dist/payload
+          install -D -m 0755 target/release/telekinesis dist/telekinesis-linux-x86_64
+          tar -czf dist/telekinesis-linux-x86_64.tar.gz -C dist telekinesis-linux-x86_64
+          install -D -m 0755 target/release/telekinesis dist/payload/telekinesis
+          (cd dist/payload && zip -9 ../payload.zip telekinesis)
+          TELEKINESIS_PAYLOAD_ZIP="$PWD/dist/payload.zip" cargo build --release -p tk-installer
+          install -D -m 0755 target/release/telekinesis-installer dist/telekinesis-installer-linux-x86_64
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: telekinesis-linux-x86_64
-          path: dist/telekinesis-linux-x86_64
+          path: |
+            dist/telekinesis-linux-x86_64
+            dist/telekinesis-linux-x86_64.tar.gz
+            dist/telekinesis-installer-linux-x86_64
           if-no-files-found: error
 
   windows:
@@ -64,16 +74,25 @@ jobs:
         run: cargo test --workspace
       - name: Build release
         run: cargo build --release -p tk-ui
-      - name: Package Windows release binary
+      - name: Package Windows portable & installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/telekinesis.exe dist/telekinesis-windows-x86_64.exe
-      - name: Upload Windows release artifact
+          New-Item -ItemType Directory -Force -Path dist\payload | Out-Null
+          Copy-Item target\release\telekinesis.exe dist\telekinesis-windows-x86_64.exe
+          Compress-Archive -Path dist\telekinesis-windows-x86_64.exe -DestinationPath dist\telekinesis-windows-x86_64-portable.zip -Force
+          Copy-Item target\release\telekinesis.exe dist\payload\telekinesis.exe
+          Compress-Archive -Path dist\payload\telekinesis.exe -DestinationPath dist\payload.zip -Force
+          $env:TELEKINESIS_PAYLOAD_ZIP = (Resolve-Path dist\payload.zip).Path
+          cargo build --release -p tk-installer
+          Copy-Item target\release\telekinesis-installer.exe dist\telekinesis-setup-windows-x86_64.exe
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: telekinesis-windows-x86_64
-          path: dist/telekinesis-windows-x86_64.exe
+          path: |
+            dist/telekinesis-windows-x86_64.exe
+            dist/telekinesis-windows-x86_64-portable.zip
+            dist/telekinesis-setup-windows-x86_64.exe
           if-no-files-found: error
 
   release:
@@ -91,15 +110,19 @@ jobs:
       - name: Assemble release assets and SHA256SUMS
         run: |
           mkdir -p release-files
-          cp release-artifacts/telekinesis-linux-x86_64/telekinesis-linux-x86_64 release-files/
-          cp release-artifacts/telekinesis-windows-x86_64/telekinesis-windows-x86_64.exe release-files/
-          (cd release-files && sha256sum telekinesis-linux-x86_64 telekinesis-windows-x86_64.exe > SHA256SUMS)
+          cp release-artifacts/telekinesis-linux-x86_64/* release-files/
+          cp release-artifacts/telekinesis-windows-x86_64/* release-files/
+          (cd release-files && sha256sum * > SHA256SUMS)
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             release-files/telekinesis-linux-x86_64
+            release-files/telekinesis-linux-x86_64.tar.gz
+            release-files/telekinesis-installer-linux-x86_64
             release-files/telekinesis-windows-x86_64.exe
+            release-files/telekinesis-windows-x86_64-portable.zip
+            release-files/telekinesis-setup-windows-x86_64.exe
             release-files/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true

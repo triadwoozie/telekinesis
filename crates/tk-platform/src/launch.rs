@@ -69,12 +69,12 @@ pub fn build_game_launch_plan_with_linuwux(
         let _ = (runner, linuwux_so);
         let mut args = split_launch_args(&game.launch_args);
         args.extend(extra_args.iter().cloned());
-        return LaunchPlan {
+        LaunchPlan {
             program: game.exe_path.to_string_lossy().to_string(),
             args,
             envs: game.env_vars.clone(),
             working_dir,
-        };
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -251,12 +251,12 @@ pub fn build_repack_setup_plan(
     #[cfg(target_os = "windows")]
     {
         let _ = (prefix_dir, ge_proton_dir, ram_cap_mb);
-        return LaunchPlan {
+        LaunchPlan {
             program: setup_exe.to_string_lossy().to_string(),
             args: silent_args,
             envs: Vec::new(),
             working_dir,
-        };
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

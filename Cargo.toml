@@ -5,6 +5,7 @@ members = [
     "crates/tk-torrent",
     "crates/tk-platform",
     "crates/tk-ui",
+    "crates/tk-installer",
 ]
 
 [workspace.package]

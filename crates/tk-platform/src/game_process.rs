@@ -68,7 +68,7 @@ pub fn spawn_managed_game_process(
         let mut job_raw: isize = 0;
         unsafe {
             if let Ok(job) = CreateJobObjectW(None, None) {
-                let proc_handle = HANDLE(child.as_raw_handle() as *mut std::ffi::c_void);
+                let proc_handle = HANDLE(child.as_raw_handle());
                 if AssignProcessToJobObject(job, proc_handle).is_ok() {
                     job_raw = job.0 as isize;
                 } else {
