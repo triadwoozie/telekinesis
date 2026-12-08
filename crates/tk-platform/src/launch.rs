@@ -22,6 +22,35 @@ pub fn build_game_launch_plan(
     build_game_launch_plan_with_linuwux(game, runner, extra_args, None)
 }
 
+pub fn split_launch_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut quote_char = '"';
+    for ch in raw.chars() {
+        if in_quotes {
+            if ch == quote_char {
+                in_quotes = false;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quotes = true;
+            quote_char = ch;
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() {
+                args.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
 pub fn build_game_launch_plan_with_linuwux(
     game: &GameEntry,
     runner: Option<&RunnerEntry>,
@@ -29,19 +58,16 @@ pub fn build_game_launch_plan_with_linuwux(
     linuwux_so: Option<&Path>,
 ) -> LaunchPlan {
     let working_dir = game
-        .exe_path
-        .parent()
-        .map(Path::to_path_buf)
+        .working_dir
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| game.exe_path.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| game.install_dir.clone());
 
     #[cfg(target_os = "windows")]
     {
         let _ = (runner, linuwux_so);
-        let mut args: Vec<String> = game
-            .launch_args
-            .split_whitespace()
-            .map(ToString::to_string)
-            .collect();
+        let mut args = split_launch_args(&game.launch_args);
         args.extend(extra_args.iter().cloned());
         return LaunchPlan {
             program: game.exe_path.to_string_lossy().to_string(),
@@ -89,9 +115,7 @@ pub fn build_game_launch_plan_with_linuwux(
                 chain.push("gamemoderun".to_string());
             }
             chain.push(game.exe_path.to_string_lossy().to_string());
-            for tok in game.launch_args.split_whitespace() {
-                chain.push(tok.to_string());
-            }
+            chain.extend(split_launch_args(&game.launch_args));
             chain.extend(extra_args.iter().cloned());
 
             let program = chain.remove(0);
@@ -191,9 +215,7 @@ pub fn build_game_launch_plan_with_linuwux(
         }
         chain.push("umu-run".to_string());
         chain.push(game.exe_path.to_string_lossy().to_string());
-        for tok in game.launch_args.split_whitespace() {
-            chain.push(tok.to_string());
-        }
+        chain.extend(split_launch_args(&game.launch_args));
         chain.extend(extra_args.iter().cloned());
 
         let program = chain.remove(0);

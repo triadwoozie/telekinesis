@@ -300,27 +300,67 @@ impl TelekinesisApp {
             state.resolving = true;
             self.send_cmd(BackendCommand::ResolveRepack { source_uri: u });
         }
+        state.steam_games_loading = true;
+        self.send_cmd(BackendCommand::DiscoverSteamGames);
         self.preflight = Some(state);
     }
 
     fn drain_events(&mut self) {
+        let mut scan_local_folder: Option<PathBuf> = None;
         while let Ok((target, path)) = self.browse_rx.try_recv() {
-            if let Some(modal) = self.preflight.as_mut() {
-                match target {
-                    crate::views::install_modal::BrowseTarget::Source => {
+            match target {
+                crate::views::install_modal::BrowseTarget::Source => {
+                    if let Some(modal) = self.preflight.as_mut() {
                         modal.source_input = path.to_string_lossy().to_string();
                     }
-                    crate::views::install_modal::BrowseTarget::LocalGame => {
+                }
+                crate::views::install_modal::BrowseTarget::LocalGame => {
+                    if let Some(modal) = self.preflight.as_mut() {
                         modal.local_game_input = path.to_string_lossy().to_string();
                     }
-                    crate::views::install_modal::BrowseTarget::Staging => {
+                    scan_local_folder = Some(path);
+                }
+                crate::views::install_modal::BrowseTarget::LocalExe => {
+                    if let Some(modal) = self.preflight.as_mut() {
+                        modal.local_exe_input = path.to_string_lossy().to_string();
+                    }
+                }
+                crate::views::install_modal::BrowseTarget::SteamExe => {
+                    if let Some(modal) = self.preflight.as_mut() {
+                        modal.steam_exe_input = path.to_string_lossy().to_string();
+                    }
+                }
+                crate::views::install_modal::BrowseTarget::Staging => {
+                    if let Some(modal) = self.preflight.as_mut() {
                         modal.staging_dir = path;
                     }
-                    crate::views::install_modal::BrowseTarget::InstallDir => {
+                }
+                crate::views::install_modal::BrowseTarget::InstallDir => {
+                    if let Some(modal) = self.preflight.as_mut() {
                         modal.install_dir = path;
                     }
                 }
+                crate::views::install_modal::BrowseTarget::InspectorExe(game_id) => {
+                    if let Some(game) = self.games.iter_mut().find(|g| g.game_id == game_id) {
+                        game.exe_path = path.clone();
+                        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                            game.working_dir = Some(parent.to_path_buf());
+                        }
+                        let updated = game.clone();
+                        self.send_cmd(BackendCommand::UpdateGameConfig(updated));
+                    }
+                }
+                crate::views::install_modal::BrowseTarget::InspectorWorkDir(game_id) => {
+                    if let Some(game) = self.games.iter_mut().find(|g| g.game_id == game_id) {
+                        game.working_dir = Some(path);
+                        let updated = game.clone();
+                        self.send_cmd(BackendCommand::UpdateGameConfig(updated));
+                    }
+                }
             }
+        }
+        if let Some(folder) = scan_local_folder {
+            self.send_cmd(BackendCommand::ScanLocalFolderPreview { folder });
         }
         let mut events = Vec::new();
         if let Ok(mut rx) = self.backend.event_rx.lock() {
@@ -468,6 +508,42 @@ impl TelekinesisApp {
                     self.cpuid_audit = Some(report);
                     self.linuwux_version = linuwux_version;
                     self.umip_cmd = umip_cmd;
+                }
+                UiEvent::SteamGamesDiscovered(games) => {
+                    if let Some(modal) = self.preflight.as_mut() {
+                        modal.steam_games = Some(games);
+                        modal.steam_games_loading = false;
+                    }
+                }
+                UiEvent::SteamAppMetadataResolved(art) => {
+                    if let Some(modal) = self.preflight.as_mut() {
+                        modal.steam_resolving = false;
+                        if let Some(ref a) = art
+                            && modal.steam_title.trim().is_empty()
+                        {
+                            modal.steam_title = a.name.clone();
+                        }
+                        modal.steam_art_preview = art;
+                    }
+                }
+                UiEvent::LocalFolderScanned {
+                    folder,
+                    exe_path,
+                    steam_app_id,
+                    title,
+                } => {
+                    if let Some(modal) = self.preflight.as_mut() {
+                        modal.local_game_input = folder.to_string_lossy().to_string();
+                        if let Some(exe) = exe_path {
+                            modal.local_exe_input = exe.to_string_lossy().to_string();
+                        }
+                        if let Some(aid) = steam_app_id {
+                            modal.local_appid_input = aid.to_string();
+                        }
+                        if modal.local_title_input.trim().is_empty() {
+                            modal.local_title_input = title;
+                        }
+                    }
                 }
             }
         }
@@ -1592,15 +1668,22 @@ impl TelekinesisApp {
                         Layout::right_to_left(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if widgets::primary_button(
+                            if is_running {
+                                if crate::views::inspector::stop_game_button(ui, 82.0, 28.0)
+                                    .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::StopGame {
+                                        game_id: game.game_id.clone(),
+                                    });
+                                }
+                            } else if widgets::primary_button(
                                 ui,
                                 Some(icons::PLAY),
-                                if is_running { "Running" } else { "Play" },
+                                "Play",
                                 Some(82.0),
                                 28.0,
                             )
                             .clicked()
-                                && !is_running
                             {
                                 self.send_cmd(BackendCommand::LaunchGame {
                                     game_id: game.game_id.clone(),

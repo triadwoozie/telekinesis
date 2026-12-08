@@ -3,6 +3,7 @@ pub mod defender;
 #[cfg(target_os = "linux")]
 pub mod deps;
 pub mod error;
+pub mod game_process;
 pub mod launch;
 #[cfg(target_os = "linux")]
 pub mod linux;

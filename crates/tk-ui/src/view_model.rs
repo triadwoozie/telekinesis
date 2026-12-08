@@ -169,10 +169,32 @@ impl StorageCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AddModalTab {
+    #[default]
+    Repack,
+    SteamGame,
+    LocalGame,
+}
+
 #[derive(Debug, Clone)]
 pub struct PreFlightState {
+    pub active_tab: AddModalTab,
     pub source_input: String,
     pub local_game_input: String,
+    pub local_exe_input: String,
+    pub local_appid_input: String,
+    pub local_launch_args: String,
+    pub local_title_input: String,
+    pub steam_games: Option<Vec<tk_core::steam_import::InstalledSteamGame>>,
+    pub steam_games_loading: bool,
+    pub steam_appid_input: String,
+    pub steam_title: String,
+    pub steam_install_dir: PathBuf,
+    pub steam_exe_input: String,
+    pub steam_launch_args: String,
+    pub steam_art_preview: Option<tk_core::steam::SteamArt>,
+    pub steam_resolving: bool,
     pub resolving: bool,
     pub error: Option<String>,
     pub resolved: Option<ResolvedTorrent>,
@@ -191,8 +213,22 @@ impl PreFlightState {
     pub fn new(settings: &Settings, total_ram_bytes: u64, avail_ram_bytes: u64) -> Self {
         let decision = evaluate_ram_cap(settings.ram_cap_mode, total_ram_bytes, avail_ram_bytes);
         Self {
+            active_tab: AddModalTab::Repack,
             source_input: String::new(),
             local_game_input: String::new(),
+            local_exe_input: String::new(),
+            local_appid_input: String::new(),
+            local_launch_args: String::new(),
+            local_title_input: String::new(),
+            steam_games: None,
+            steam_games_loading: false,
+            steam_appid_input: String::new(),
+            steam_title: String::new(),
+            steam_install_dir: PathBuf::new(),
+            steam_exe_input: String::new(),
+            steam_launch_args: String::new(),
+            steam_art_preview: None,
+            steam_resolving: false,
             resolving: false,
             error: None,
             resolved: None,
@@ -301,6 +337,7 @@ mod tests {
             created_prefix_path: None,
             created_shortcut_path: None,
             staging_path: None,
+            working_dir: None,
         }
     }
 

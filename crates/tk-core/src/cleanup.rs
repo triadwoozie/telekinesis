@@ -87,6 +87,38 @@ pub fn safe_delete_managed_dir<P: AsRef<Path>>(
     Ok(())
 }
 
+/// Removes only Telekinesis's SQLite rows, cached cover/hero art inside `art_dir`,
+/// and build snapshots inside `snapshots_dir`, leaving `install_dir` and external
+/// prefixes untouched on disk.
+pub fn remove_game_entry_only(
+    db: &crate::Database,
+    game_id: &str,
+    art_dir: &Path,
+    snapshots_dir: &Path,
+) -> Result<(), CoreError> {
+    let game = db.list_games()?.into_iter().find(|g| g.game_id == game_id);
+
+    if let Some(ref entry) = game {
+        let art_roots = [art_dir];
+        for path_opt in [&entry.cover_path, &entry.hero_path] {
+            if let Some(p) = path_opt
+                && p.exists()
+                && validate_safe_delete_path(p, &art_roots).is_ok()
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        let game_art_dir = art_dir.join(game_id);
+        let _ = safe_delete_managed_dir(&game_art_dir, &art_roots);
+    }
+
+    let snap_dir = snapshots_dir.join(game_id);
+    let _ = safe_delete_managed_dir(&snap_dir, &[snapshots_dir]);
+
+    db.delete_game(game_id)?;
+    Ok(())
+}
+
 fn canonicalize_or_parent(path: &Path) -> Result<PathBuf, CoreError> {
     if path.exists() {
         return Ok(std::fs::canonicalize(path)?);

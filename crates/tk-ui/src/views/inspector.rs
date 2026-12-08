@@ -1,13 +1,13 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
+use crate::views::install_modal::{BrowseTarget, spawn_async_browse};
 use crate::{icons, theme, widgets};
 use eframe::egui::{
-    self, Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
-    vec2,
+    self, Align, Align2, Color32, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText,
+    Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 #[cfg(target_os = "linux")]
-use tk_core::{Fsr4Mode, GamePlatform, InstallOrigin};
-#[cfg(not(target_os = "linux"))]
+use tk_core::Fsr4Mode;
 use tk_core::{GamePlatform, InstallOrigin};
 
 pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &mut Ui) {
@@ -138,6 +138,11 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, 20.0), Sense::hover());
             let (bg, fg) = if game.platform == GamePlatform::LinuxNative {
                 (theme::BADGE_OK_BG, theme::BADGE_OK_FG)
+            } else if game.install_origin == InstallOrigin::Steam {
+                (
+                    Color32::from_rgb(0x25, 0x22, 0x16),
+                    Color32::from_rgb(0xde, 0xb0, 0x32),
+                )
             } else {
                 (theme::CONTROL_BG, theme::TEXT_BODY)
             };
@@ -159,15 +164,14 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         ui.spacing_mut().item_spacing.x = 8.0;
         let secondary_w = 30.0;
         let play_w = (ui.available_width() - secondary_w - 8.0).max(80.0);
-        if widgets::primary_button(
-            ui,
-            Some(icons::PLAY),
-            if is_running { "Running" } else { "Play" },
-            Some(play_w),
-            32.0,
-        )
-        .clicked()
-            && !is_running
+        if is_running {
+            if stop_game_button(ui, play_w, 32.0).clicked() {
+                app.send_cmd(BackendCommand::StopGame {
+                    game_id: game.game_id.clone(),
+                });
+            }
+        } else if widgets::primary_button(ui, Some(icons::PLAY), "Play", Some(play_w), 32.0)
+            .clicked()
         {
             app.send_cmd(BackendCommand::LaunchGame {
                 game_id: game.game_id.clone(),
@@ -222,6 +226,180 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             game.cover_path = None;
             if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
                 g_mut.cover_path = None;
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+        }
+    });
+
+    ui.add_space(10.0);
+    section_card(ui, |ui| {
+        ui.label(
+            RichText::new("CONFIG")
+                .size(11.0)
+                .strong()
+                .color(theme::TEXT_FAINT),
+        );
+        ui.add_space(6.0);
+
+        // Executable Row (34px) + 76x34 Browse
+        ui.label(
+            RichText::new("Executable")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(3.0);
+        let exe_display = if game.exe_path.as_os_str().is_empty() {
+            if game.install_origin == InstallOrigin::Steam {
+                "Steam URI Launch (steam://rungameid/...)".to_string()
+            } else {
+                "Unset".to_string()
+            }
+        } else {
+            game.exe_path.to_string_lossy().to_string()
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let box_w = (ui.available_width() - 82.0).max(100.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(8),
+                Color32::from_rgb(0x16, 0x17, 0x1a),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+                StrokeKind::Inside,
+            );
+            let inner = rect.shrink2(vec2(10.0, 2.0));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(&exe_display)
+                                .size(11.5)
+                                .color(theme::TEXT_BODY),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            resp.on_hover_text(&exe_display);
+            if widgets::secondary_button(ui, None, "Browse", Some(76.0), 34.0).clicked() {
+                spawn_async_browse(
+                    &app.backend.rt_handle,
+                    ctx.clone(),
+                    app.browse_tx.clone(),
+                    BrowseTarget::InspectorExe(game.game_id.clone()),
+                );
+            }
+        });
+
+        ui.add_space(8.0);
+        // Working Directory Row (34px) + 76x34 Browse
+        ui.label(
+            RichText::new("Working Directory")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(3.0);
+        let wd_display = game
+            .working_dir
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| game.exe_path.parent().filter(|p| !p.as_os_str().is_empty()))
+            .unwrap_or(&game.install_dir)
+            .to_string_lossy()
+            .to_string();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let box_w = (ui.available_width() - 82.0).max(100.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(8),
+                Color32::from_rgb(0x16, 0x17, 0x1a),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+                StrokeKind::Inside,
+            );
+            let inner = rect.shrink2(vec2(10.0, 2.0));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(&wd_display)
+                                .size(11.5)
+                                .color(theme::TEXT_BODY),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            resp.on_hover_text(&wd_display);
+            if widgets::secondary_button(ui, None, "Browse", Some(76.0), 34.0).clicked() {
+                spawn_async_browse(
+                    &app.backend.rt_handle,
+                    ctx.clone(),
+                    app.browse_tx.clone(),
+                    BrowseTarget::InspectorWorkDir(game.game_id.clone()),
+                );
+            }
+        });
+
+        ui.add_space(8.0);
+        // Steam AppID Row (34px)
+        ui.label(
+            RichText::new("Steam AppID")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(3.0);
+        let cur_appid = game
+            .steam_app_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        if let Some(new_appid_str) = config_text_input(
+            ui,
+            &format!("insp_appid_{}", game.game_id),
+            &cur_appid,
+            "Unset (Local)",
+            ui.available_width(),
+        ) {
+            let parsed = tk_core::steam_import::parse_steam_appid(&new_appid_str);
+            game.steam_app_id = parsed;
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.steam_app_id = parsed;
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+            if let Some(aid) = parsed {
+                app.send_cmd(BackendCommand::RefreshGameSteamArt {
+                    game_id: game.game_id.clone(),
+                    app_id: aid,
+                });
+            }
+        }
+
+        ui.add_space(8.0);
+        // Launch Arguments Row (34px)
+        ui.label(
+            RichText::new("Launch Arguments")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(3.0);
+        if let Some(new_args) = config_text_input(
+            ui,
+            &format!("insp_args_{}", game.game_id),
+            &game.launch_args,
+            "-dx11 --launcher-skip",
+            ui.available_width(),
+        ) {
+            game.launch_args = new_args.clone();
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.launch_args = new_args;
             }
             app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
         }
@@ -740,13 +918,13 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
     });
 
     ui.add_space(12.0);
-    let mut confirm_open = app
+    let confirm_open = app
         .quick_delete_confirm
         .as_ref()
         .is_some_and(|(id, _)| id == &game.game_id);
     if !confirm_open {
         let btn_w = ui.available_width();
-        let (del_rect, del_resp) = ui.allocate_exact_size(vec2(btn_w, 30.0), Sense::click());
+        let (del_rect, del_resp) = ui.allocate_exact_size(vec2(btn_w, 34.0), Sense::click());
         let bg = if del_resp.hovered() {
             Color32::from_rgb(0x96, 0x44, 0x3a)
         } else {
@@ -762,8 +940,8 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         );
         ui.painter().text(
             del_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Quick Delete",
+            Align2::CENTER_CENTER,
+            "Remove",
             theme::body_font(),
             theme::TEXT_PRIMARY,
         );
@@ -771,11 +949,6 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             app.quick_delete_confirm = Some((game.game_id.clone(), false));
         }
     } else {
-        let mut delete_disk = app
-            .quick_delete_confirm
-            .as_ref()
-            .map(|(_, d)| *d)
-            .unwrap_or(false);
         Frame::new()
             .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)))
@@ -784,45 +957,158 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
                 ui.label(
-                    RichText::new(if game.install_origin == InstallOrigin::Managed {
-                        "Delete game folder, snapshots, prefix & SQLite entry?"
-                    } else {
-                        "Remove imported game from Telekinesis library?"
-                    })
-                    .size(11.5)
-                    .color(theme::TEXT_PRIMARY),
+                    RichText::new("Remove from library or also delete files on disk?")
+                        .size(11.5)
+                        .color(theme::TEXT_PRIMARY),
                 );
-                if game.install_origin == InstallOrigin::Imported {
-                    ui.add_space(4.0);
-                    widgets::checkbox(ui, &mut delete_disk, "Also delete game files from disk");
-                    if let Some((_, ref mut d)) = app.quick_delete_confirm {
-                        *d = delete_disk;
-                    }
-                }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let action_lbl = if game.install_origin == InstallOrigin::Managed {
-                        "Delete Everything"
-                    } else {
-                        "Remove from Library"
-                    };
-                    if widgets::coral_destructive_button(ui, action_lbl, 136.0, 26.0).clicked() {
-                        app.send_cmd(BackendCommand::QuickDeleteGame {
-                            game_id: game.game_id.clone(),
-                            delete_disk_files: delete_disk,
-                        });
-                        app.quick_delete_confirm = None;
-                        app.right_dock_open = false;
-                        app.inspector_game_id = None;
-                    }
-                    if widgets::secondary_button(ui, None, "Cancel", None, 26.0).clicked() {
-                        confirm_open = false;
-                        let _ = confirm_open;
-                        app.quick_delete_confirm = None;
-                    }
-                });
+                let full_w = ui.available_width();
+                // 1. Remove Entry Only (#28292e, 1px #2e3036, 34px height)
+                let (entry_rect, entry_resp) =
+                    ui.allocate_exact_size(vec2(full_w, 34.0), Sense::click());
+                let entry_bg = if entry_resp.hovered() {
+                    Color32::from_rgb(0x34, 0x35, 0x3c)
+                } else {
+                    Color32::from_rgb(0x28, 0x29, 0x2e)
+                };
+                ui.painter().rect(
+                    entry_rect,
+                    CornerRadius::same(8),
+                    entry_bg,
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    entry_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Remove Entry Only",
+                    theme::body_font(),
+                    Color32::from_rgb(0xf0, 0xed, 0xe6),
+                );
+                if entry_resp.clicked() {
+                    app.send_cmd(BackendCommand::RemoveGameEntryOnly {
+                        game_id: game.game_id.clone(),
+                    });
+                    app.quick_delete_confirm = None;
+                    app.right_dock_open = false;
+                    app.inspector_game_id = None;
+                }
+
+                ui.add_space(6.0);
+                // 2. Delete Entry & Files (#96443a destructive, 34px height)
+                if widgets::coral_destructive_button(ui, "Delete Entry & Files", full_w, 34.0)
+                    .clicked()
+                {
+                    app.send_cmd(BackendCommand::QuickDeleteGame {
+                        game_id: game.game_id.clone(),
+                        delete_disk_files: true,
+                    });
+                    app.quick_delete_confirm = None;
+                    app.right_dock_open = false;
+                    app.inspector_game_id = None;
+                }
+
+                ui.add_space(6.0);
+                if widgets::secondary_button(ui, None, "Cancel", Some(full_w), 28.0).clicked() {
+                    app.quick_delete_confirm = None;
+                }
             });
     }
+}
+
+pub(crate) fn stop_game_button(ui: &mut Ui, width: f32, height: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let bg = if resp.hovered() {
+        Color32::from_rgb(0x96, 0x44, 0x3a)
+    } else {
+        Color32::from_rgb(0x2a, 0x1b, 0x19)
+    };
+    ui.painter().rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        bg,
+        Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)),
+        StrokeKind::Inside,
+    );
+    let icon_sz = 9.0;
+    let total_w = icon_sz + 6.0 + 28.0;
+    let start_x = rect.center().x - total_w * 0.5;
+    let stop_sq = Rect::from_center_size(
+        pos2(start_x + icon_sz * 0.5, rect.center().y),
+        vec2(icon_sz, icon_sz),
+    );
+    ui.painter().rect_filled(
+        stop_sq,
+        CornerRadius::same(2),
+        Color32::from_rgb(0xf0, 0xed, 0xe6),
+    );
+    ui.painter().text(
+        pos2(start_x + icon_sz + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Stop",
+        egui::FontId::proportional(12.5),
+        Color32::from_rgb(0xf0, 0xed, 0xe6),
+    );
+    resp
+}
+
+fn config_text_input(
+    ui: &mut Ui,
+    field_key: &str,
+    current: &str,
+    hint: &str,
+    width: f32,
+) -> Option<String> {
+    let id = ui.make_persistent_id(field_key);
+    let mut draft = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        Color32::from_rgb(0x16, 0x17, 0x1a),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink2(vec2(8.0, 1.0));
+    let response = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.add_sized(
+                    vec2(inner.width(), 32.0),
+                    egui::TextEdit::singleline(&mut draft)
+                        .id(id)
+                        .frame(Frame::NONE)
+                        .hint_text(hint)
+                        .vertical_align(Align::Center),
+                )
+            },
+        )
+        .inner
+        .on_hover_text("Press Enter or click away to save");
+
+    // Compute focus & enter BEFORE calling `ui.data_mut` so we never nest `Context` locks!
+    let has_focus = response.has_focus();
+    let lost_focus = response.lost_focus();
+    let enter_pressed = has_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let commit = lost_focus || enter_pressed;
+
+    ui.data_mut(|data| {
+        if has_focus && !commit {
+            data.insert_temp(id, draft.clone());
+        } else {
+            data.remove::<String>(id);
+        }
+    });
+    if commit {
+        response.surrender_focus();
+    }
+    (commit && draft != current).then_some(draft)
 }
 
 fn section_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {

@@ -142,3 +142,85 @@ pub async fn resolve_steam_art(
         hero_path,
     }))
 }
+
+/// Resolves metadata (game name) and downloads `600x900` vertical cover art + hero art
+/// for a known Steam `app_id` into `art_cache_dir/<app_id>/`.
+pub async fn resolve_steam_art_by_appid(
+    client: &reqwest::Client,
+    app_id: u32,
+    art_cache_dir: &Path,
+) -> Result<Option<SteamArt>, CoreError> {
+    if app_id == 0 {
+        return Ok(None);
+    }
+
+    let mut resolved_name = format!("Steam App {app_id}");
+    if let Ok(resp) = client
+        .get("https://store.steampowered.com/api/appdetails")
+        .query(&[
+            ("appids", app_id.to_string()),
+            ("l", "english".to_string()),
+            ("cc", "US".to_string()),
+        ])
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(val) = resp.json::<serde_json::Value>().await
+        && let Some(name) = val
+            .get(app_id.to_string())
+            .and_then(|entry| entry.get("data"))
+            .and_then(|data| data.get("name"))
+            .and_then(|n| n.as_str())
+        && !name.trim().is_empty()
+    {
+        resolved_name = name.trim().to_string();
+    }
+
+    let app_dir = art_cache_dir.join(app_id.to_string());
+    tokio::fs::create_dir_all(&app_dir).await?;
+
+    let cover_path = app_dir.join("library_600x900.jpg");
+    let hero_path = app_dir.join("library_hero.jpg");
+
+    if !cover_path.exists() {
+        let urls = [
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg"
+            ),
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900.jpg"
+            ),
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"
+            ),
+        ];
+        for url in urls {
+            if let Ok(r) = client.get(&url).send().await
+                && r.status().is_success()
+                && let Ok(bytes) = r.bytes().await
+            {
+                tokio::fs::write(&cover_path, &bytes).await?;
+                break;
+            }
+        }
+    }
+
+    if !hero_path.exists() {
+        let hero_url = format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_hero.jpg"
+        );
+        if let Ok(r) = client.get(&hero_url).send().await
+            && r.status().is_success()
+            && let Ok(bytes) = r.bytes().await
+        {
+            tokio::fs::write(&hero_path, &bytes).await?;
+        }
+    }
+
+    Ok(Some(SteamArt {
+        app_id,
+        name: resolved_name,
+        cover_path,
+        hero_path,
+    }))
+}

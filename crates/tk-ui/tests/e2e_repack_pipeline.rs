@@ -168,6 +168,7 @@ async fn e2e_repack_pipeline_test_torrent() {
         created_prefix_path: Some(prefix_dir.clone()),
         created_shortcut_path: None,
         staging_path: Some(staging_dir.clone()),
+        working_dir: None,
     };
 
     let db = Database::open(&db_path).expect("open sandbox db");

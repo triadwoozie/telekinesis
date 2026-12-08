@@ -21,13 +21,20 @@ pub fn has_mz_magic(bytes: &[u8]) -> bool {
 
 fn is_ignored_binary_name(file_name_lower: &str) -> bool {
     file_name_lower.starts_with("unins")
+        || file_name_lower.starts_with("uninstall")
         || file_name_lower == "setup.exe"
         || file_name_lower == "setup.sh"
         || file_name_lower == "quicksfv.exe"
+        || file_name_lower.starts_with("unitycrashhandler")
+        || file_name_lower.starts_with("crashreportclient")
         || file_name_lower.contains("crashreporter")
         || file_name_lower.contains("crashpad")
+        || file_name_lower.starts_with("ue4prereqsetup")
+        || file_name_lower.starts_with("ueprereqsetup")
         || file_name_lower.contains("dxsetup")
         || file_name_lower.contains("vc_redist")
+        || file_name_lower.contains("vcredist")
+        || file_name_lower.starts_with("language_changer")
         || file_name_lower.ends_with(".so")
         || file_name_lower.contains(".so.")
 }
@@ -133,7 +140,13 @@ pub fn detect_primary_executable(install_dir: &Path) -> Option<DetectedExecutabl
                     .and_then(|n| n.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if name != "_redist" && name != "redist" && name != "__pycache__" && name != "lib" {
+                if name != "_redist"
+                    && name != "redist"
+                    && name != "directx"
+                    && name != "commonredist"
+                    && name != "__pycache__"
+                    && name != "lib"
+                {
                     stack.push(path);
                 }
                 continue;
@@ -146,4 +159,187 @@ pub fn detect_primary_executable(install_dir: &Path) -> Option<DetectedExecutabl
 
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     candidates.into_iter().next().map(|(_, d)| d)
+}
+
+fn collect_all_candidates(install_dir: &Path) -> Vec<(u64, DetectedExecutable)> {
+    if install_dir.is_file() {
+        return classify_candidate_file(install_dir).into_iter().collect();
+    }
+    let mut stack = vec![install_dir.to_path_buf()];
+    let mut candidates = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name != "_redist"
+                    && name != "redist"
+                    && name != "directx"
+                    && name != "commonredist"
+                    && name != "__pycache__"
+                    && name != "lib"
+                {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if let Some(cand) = classify_candidate_file(&path) {
+                candidates.push(cand);
+            }
+        }
+    }
+    candidates
+}
+
+/// Deterministically ranks unpacked repack executables using:
+/// 1. Match against newly created non-uninstaller `.lnk` shortcut targets
+/// 2. Token overlap with the sanitized game title
+/// 3. Unreal Engine shipping binary (`*-Win64-Shipping.exe`) or top-level root binary
+/// 4. File size tie-breaker
+pub fn select_repack_executable(
+    install_dir: &Path,
+    title: &str,
+    shortcut_targets: &[PathBuf],
+) -> Option<DetectedExecutable> {
+    let candidates = collect_all_candidates(install_dir);
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let clean_title = crate::steam::normalize_game_title(title).to_ascii_lowercase();
+    let title_tokens: Vec<&str> = clean_title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+
+    let norm_shortcuts: Vec<String> = shortcut_targets
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+        .collect();
+
+    let scored = candidates.into_iter().map(|(size_bytes, det)| {
+        let mut score: i64 = 0;
+        let path_lower = det
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let file_name_lower = det
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let stem_lower = det
+            .path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        // 1. Shortcut target match
+        if norm_shortcuts.iter().any(|sc| {
+            sc == &path_lower
+                || (!file_name_lower.is_empty() && sc.ends_with(&format!("/{file_name_lower}")))
+        }) {
+            score += 100_000;
+        }
+
+        // 2. Title token overlap
+        let overlap = title_tokens
+            .iter()
+            .filter(|tok| stem_lower.contains(**tok))
+            .count() as i64;
+        score += overlap * 10_000;
+
+        // 3. Unreal Engine shipping binary or top-level install_dir binary
+        if file_name_lower.ends_with("-win64-shipping.exe") {
+            score += 5_000;
+        } else if det.path.parent() == Some(install_dir) {
+            score += 2_500;
+        }
+
+        // 4. File size tie-breaker (in KiB, capped to keep hierarchy deterministic)
+        let size_kib = (size_bytes / 1024).min(9_999) as i64;
+        (
+            (score, size_kib, det.path.to_string_lossy().to_string()),
+            det,
+        )
+    });
+
+    scored.max_by(|a, b| a.0.cmp(&b.0)).map(|(_, det)| det)
+}
+
+/// Captures all `.lnk` files currently present in `dirs` (recursively).
+pub fn snapshot_lnk_files(dirs: &[PathBuf]) -> std::collections::HashSet<PathBuf> {
+    let mut out = std::collections::HashSet::new();
+    let mut stack: Vec<PathBuf> = dirs.to_vec();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                out.insert(p);
+            }
+        }
+    }
+    out
+}
+
+/// Resolves target `.exe` paths from `.lnk` files created after `before` snapshot.
+pub fn collect_new_lnk_targets(
+    dirs: &[PathBuf],
+    before: &std::collections::HashSet<PathBuf>,
+    prefix_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let after = snapshot_lnk_files(dirs);
+    let mut targets = Vec::new();
+    for lnk_path in after.difference(before) {
+        let Ok(parsed) = crate::win_import::parse_lnk_file(lnk_path) else {
+            continue;
+        };
+        let Some(raw_target) = parsed.target_path else {
+            continue;
+        };
+        let raw_str = raw_target.to_string_lossy();
+        let normalized = raw_str.replace('\\', "/");
+        let fname = Path::new(&normalized)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if is_ignored_binary_name(&fname) {
+            continue;
+        }
+        let host_path = if let Some(pfx) = prefix_dir {
+            if let Some(rest) = normalized
+                .strip_prefix("C:/")
+                .or_else(|| normalized.strip_prefix("c:/"))
+            {
+                pfx.join("drive_c").join(rest)
+            } else if let Some(rest) = normalized
+                .strip_prefix("Z:/")
+                .or_else(|| normalized.strip_prefix("z:/"))
+            {
+                PathBuf::from(format!("/{rest}"))
+            } else {
+                raw_target
+            }
+        } else {
+            raw_target
+        };
+        targets.push(host_path);
+    }
+    targets
 }

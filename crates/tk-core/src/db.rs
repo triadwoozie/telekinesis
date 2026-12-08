@@ -151,6 +151,7 @@ impl Database {
             ("created_prefix_path", "TEXT"),
             ("created_shortcut_path", "TEXT"),
             ("staging_path", "TEXT"),
+            ("working_dir", "TEXT"),
         ] {
             self.ensure_column("games", col, decl)?;
         }
@@ -166,6 +167,8 @@ impl Database {
             ("ld_preload", "TEXT"),
             ("ld_library_path", "TEXT"),
             ("linuwux_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("executable_path", "TEXT"),
+            ("working_dir", "TEXT"),
         ] {
             self.ensure_column("launch_configs", col, decl)?;
         }
@@ -319,10 +322,11 @@ impl Database {
                 playtime_seconds, last_played_at, file_version,
                 platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path,
                 lutris_slug, linuwux_config_json,
-                install_origin, created_prefix_path, created_shortcut_path, staging_path
+                install_origin, created_prefix_path, created_shortcut_path, staging_path,
+                working_dir
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
             )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
@@ -354,7 +358,8 @@ impl Database {
                 install_origin = excluded.install_origin,
                 created_prefix_path = excluded.created_prefix_path,
                 created_shortcut_path = excluded.created_shortcut_path,
-                staging_path = excluded.staging_path
+                staging_path = excluded.staging_path,
+                working_dir = excluded.working_dir
             "#,
             params![
                 game.game_id,
@@ -398,20 +403,31 @@ impl Database {
                 game.staging_path
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string()),
+                game.working_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
             ],
         )?;
+        let effective_working_dir = game
+            .working_dir
+            .as_deref()
+            .or_else(|| game.exe_path.parent().filter(|p| !p.as_os_str().is_empty()))
+            .map(|p| p.to_string_lossy().to_string());
         self.conn.execute(
             r#"
             INSERT INTO launch_configs (
-                game_id, platform, gamemode, ld_preload, ld_library_path, linuwux_config_json
+                game_id, platform, gamemode, ld_preload, ld_library_path, linuwux_config_json,
+                executable_path, working_dir
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(game_id) DO UPDATE SET
                 platform = excluded.platform,
                 gamemode = excluded.gamemode,
                 ld_preload = excluded.ld_preload,
                 ld_library_path = excluded.ld_library_path,
-                linuwux_config_json = excluded.linuwux_config_json
+                linuwux_config_json = excluded.linuwux_config_json,
+                executable_path = excluded.executable_path,
+                working_dir = excluded.working_dir
             "#,
             params![
                 game.game_id,
@@ -420,6 +436,8 @@ impl Database {
                 game.ld_preload,
                 game.ld_library_path,
                 linuwux_json,
+                game.exe_path.to_string_lossy().as_ref(),
+                effective_working_dir,
             ],
         )?;
         Ok(())
@@ -446,6 +464,7 @@ impl Database {
             let created_pfx: Option<String> = row.get("created_prefix_path")?;
             let created_sc: Option<String> = row.get("created_shortcut_path")?;
             let staging_p: Option<String> = row.get("staging_path")?;
+            let working_d: Option<String> = row.get("working_dir")?;
             Ok(GameEntry {
                 game_id: row.get("game_id")?,
                 title: row.get("title")?,
@@ -479,6 +498,7 @@ impl Database {
                 created_prefix_path: created_pfx.map(PathBuf::from),
                 created_shortcut_path: created_sc.map(PathBuf::from),
                 staging_path: staging_p.map(PathBuf::from),
+                working_dir: working_d.map(PathBuf::from),
             })
         })?;
         let mut out = Vec::new();
@@ -497,12 +517,18 @@ impl Database {
     }
 
     pub fn delete_game(&self, game_id: &str) -> Result<(), CoreError> {
-        self.conn.execute(
-            "DELETE FROM launch_configs WHERE game_id = ?1",
-            params![game_id],
-        )?;
-        self.conn
-            .execute("DELETE FROM games WHERE game_id = ?1", params![game_id])?;
+        for table in [
+            "launch_configs",
+            "prefix_dependencies",
+            "game_snapshots",
+            "achievements",
+            "games",
+        ] {
+            self.conn.execute(
+                &format!("DELETE FROM {table} WHERE game_id = ?1"),
+                params![game_id],
+            )?;
+        }
         Ok(())
     }
 

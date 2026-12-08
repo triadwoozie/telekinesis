@@ -228,32 +228,67 @@ pub fn render_cover_card(
             ui.id().with(("card_play", &game.game_id)),
             Sense::click(),
         );
-        let play_bg = if play_resp.hovered() {
-            Color32::from_rgb(0xd9, 0xaa, 0x32)
+        let alpha = (255.0 * scrim_t).round() as u8;
+        if is_running {
+            let stop_bg = if play_resp.hovered() {
+                Color32::from_rgb(0x96, 0x44, 0x3a)
+            } else {
+                Color32::from_rgb(0x2a, 0x1b, 0x19)
+            };
+            ui.painter().rect(
+                play_rect,
+                theme::RADIUS_CONTROL,
+                Color32::from_rgba_unmultiplied(stop_bg.r(), stop_bg.g(), stop_bg.b(), alpha),
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(0x96, 0x44, 0x3a, alpha),
+                ),
+                StrokeKind::Inside,
+            );
+            let sq = Rect::from_center_size(
+                pos2(play_rect.min.x + 13.0, play_rect.center().y),
+                vec2(7.0, 7.0),
+            );
+            ui.painter().rect_filled(
+                sq,
+                CornerRadius::same(1),
+                Color32::from_rgba_unmultiplied(0xf0, 0xed, 0xe6, alpha),
+            );
+            ui.painter().text(
+                pos2(play_rect.min.x + 22.0, play_rect.center().y),
+                Align2::LEFT_CENTER,
+                "Stop",
+                FontId::proportional(11.5),
+                Color32::from_rgba_unmultiplied(0xf0, 0xed, 0xe6, alpha),
+            );
+            if play_resp.clicked() {
+                app.send_cmd(BackendCommand::StopGame {
+                    game_id: game.game_id.clone(),
+                });
+            }
         } else {
-            theme::ACCENT_PRIMARY
-        };
-        ui.painter().rect_filled(
-            play_rect,
-            theme::RADIUS_CONTROL,
-            Color32::from_rgba_unmultiplied(
-                play_bg.r(),
-                play_bg.g(),
-                play_bg.b(),
-                (255.0 * scrim_t).round() as u8,
-            ),
-        );
-        ui.painter().text(
-            play_rect.center(),
-            Align2::CENTER_CENTER,
-            if is_running { "Running" } else { "Play" },
-            FontId::proportional(11.5),
-            Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, (255.0 * scrim_t).round() as u8),
-        );
-        if play_resp.clicked() && !is_running {
-            app.send_cmd(BackendCommand::LaunchGame {
-                game_id: game.game_id.clone(),
-            });
+            let play_bg = if play_resp.hovered() {
+                Color32::from_rgb(0xd9, 0xaa, 0x32)
+            } else {
+                theme::ACCENT_PRIMARY
+            };
+            ui.painter().rect_filled(
+                play_rect,
+                theme::RADIUS_CONTROL,
+                Color32::from_rgba_unmultiplied(play_bg.r(), play_bg.g(), play_bg.b(), alpha),
+            );
+            ui.painter().text(
+                play_rect.center(),
+                Align2::CENTER_CENTER,
+                "Play",
+                FontId::proportional(11.5),
+                Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, alpha),
+            );
+            if play_resp.clicked() {
+                app.send_cmd(BackendCommand::LaunchGame {
+                    game_id: game.game_id.clone(),
+                });
+            }
         }
 
         let playtime_str = tk_core::format_playtime(game.playtime_seconds);
@@ -305,7 +340,14 @@ pub fn render_cover_card(
         });
     }
     resp.context_menu(|ui| {
-        if !is_running && ui.button("Play").clicked() {
+        if is_running {
+            if ui.button("Stop").clicked() {
+                app.send_cmd(BackendCommand::StopGame {
+                    game_id: game.game_id.clone(),
+                });
+                ui.close();
+            }
+        } else if ui.button("Play").clicked() {
             app.send_cmd(BackendCommand::LaunchGame {
                 game_id: game.game_id.clone(),
             });
@@ -344,7 +386,7 @@ pub fn render_cover_card(
             ui.close();
         }
         if ui
-            .button(RichText::new("Quick Delete").color(Color32::from_rgb(0x96, 0x44, 0x3a)))
+            .button(RichText::new("Remove...").color(Color32::from_rgb(0x96, 0x44, 0x3a)))
             .clicked()
         {
             app.inspector_game_id = Some(game.game_id.clone());

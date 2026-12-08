@@ -205,6 +205,7 @@ fn sqlite_persistence_round_trips() {
         created_prefix_path: None,
         created_shortcut_path: None,
         staging_path: None,
+        working_dir: None,
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -831,6 +832,7 @@ Achieved=0
         created_prefix_path: None,
         created_shortcut_path: None,
         staging_path: None,
+        working_dir: None,
     };
     db.upsert_game(&game).unwrap();
     let total = db
@@ -1043,4 +1045,213 @@ fn updater_sha256sums_verification_and_magic_validation_works() {
     assert!(!validate_binary_magic(b"MZ\x90\x00pe-payload", "linux"));
     assert!(!validate_binary_magic(b"\x7fEL", "linux"));
     assert!(!validate_binary_magic(b"M", "windows"));
+}
+
+#[test]
+fn steam_library_vdf_acf_and_appid_parsing_works() {
+    use tk_core::steam_import::{
+        detect_local_steam_appid, discover_steam_games_in_roots, parse_appmanifest_acf,
+        parse_library_folders_vdf, parse_steam_appid,
+    };
+
+    assert_eq!(parse_steam_appid("1091500"), Some(1091500));
+    assert_eq!(
+        parse_steam_appid("https://store.steampowered.com/app/1091500/Cyberpunk_2077/"),
+        Some(1091500)
+    );
+    assert_eq!(
+        parse_steam_appid("steam://rungameid/1245620"),
+        Some(1245620)
+    );
+    assert_eq!(parse_steam_appid("not-an-appid"), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Steam");
+    let extra = tmp.path().join("ExtraLibrary");
+    std::fs::create_dir_all(root.join("steamapps/common")).unwrap();
+    std::fs::create_dir_all(extra.join("steamapps/common/Cyberpunk 2077")).unwrap();
+
+    let vdf = format!(
+        r#""libraryfolders"
+{{
+    "0"
+    {{
+        "path" "{}"
+    }}
+    "1"
+    {{
+        "path" "{}"
+    }}
+}}"#,
+        root.display(),
+        extra.display()
+    );
+    let parsed_libs = parse_library_folders_vdf(&vdf);
+    assert_eq!(parsed_libs, vec![root.clone(), extra.clone()]);
+    std::fs::write(root.join("steamapps/libraryfolders.vdf"), &vdf).unwrap();
+
+    let acf_game = r#""AppState"
+{
+    "appid" "1091500"
+    "name" "Cyberpunk 2077"
+    "installdir" "Cyberpunk 2077"
+    "SizeOnDisk" "70000000000"
+    "LastUpdated" "1700000000"
+}"#;
+    let parsed_acf = parse_appmanifest_acf(acf_game).unwrap();
+    assert_eq!(parsed_acf.app_id, 1091500);
+    assert_eq!(parsed_acf.name, "Cyberpunk 2077");
+    std::fs::write(extra.join("steamapps/appmanifest_1091500.acf"), acf_game).unwrap();
+
+    // Filtered Steamworks redistributable entry
+    let acf_redist = r#""AppState"
+{
+    "appid" "228980"
+    "name" "Steamworks Common Redistributables"
+    "installdir" "Steamworks Shared"
+}"#;
+    std::fs::create_dir_all(root.join("steamapps/common/Steamworks Shared")).unwrap();
+    std::fs::write(root.join("steamapps/appmanifest_228980.acf"), acf_redist).unwrap();
+
+    let discovered = discover_steam_games_in_roots(&[root]);
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].app_id, 1091500);
+    assert_eq!(discovered[0].title, "Cyberpunk 2077");
+
+    // Local folder steam_appid.txt & emulator .ini detection
+    let local_dir = tmp.path().join("LocalGame");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    std::fs::write(
+        local_dir.join("steam_emu.ini"),
+        "[Settings]\nAppId=1245620\n",
+    )
+    .unwrap();
+    assert_eq!(detect_local_steam_appid(&local_dir), Some(1245620));
+    std::fs::write(local_dir.join("steam_appid.txt"), "999999\n").unwrap();
+    assert_eq!(detect_local_steam_appid(&local_dir), Some(999999));
+}
+
+fn minimal_pe32plus_exe(extra_pad: usize) -> Vec<u8> {
+    // Minimal valid PE32+ (x64) header accepted by `pelite::PeFile::from_bytes`.
+    let mut buf = vec![0u8; 0x200 + extra_pad];
+    buf[0..2].copy_from_slice(b"MZ");
+    // e_lfanew = 0x80
+    buf[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    // PE signature
+    buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+    // COFF FileHeader: Machine = AMD64 (0x8664), NumberOfSections = 0, SizeOfOptionalHeader = 0xF0
+    buf[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+    buf[0x94..0x96].copy_from_slice(&0x00F0u16.to_le_bytes());
+    // Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE (0x0002)
+    buf[0x96..0x98].copy_from_slice(&0x0002u16.to_le_bytes());
+    // OptionalHeader Magic = PE32+ (0x020B)
+    buf[0x98..0x9A].copy_from_slice(&0x020Bu16.to_le_bytes());
+    // SectionAlignment = 0x1000, FileAlignment = 0x200
+    buf[0xB8..0xBC].copy_from_slice(&0x1000u32.to_le_bytes());
+    buf[0xBC..0xC0].copy_from_slice(&0x0200u32.to_le_bytes());
+    // SizeOfImage = 0x1000, SizeOfHeaders = 0x200
+    buf[0xD0..0xD4].copy_from_slice(&0x1000u32.to_le_bytes());
+    buf[0xD4..0xD8].copy_from_slice(&0x0200u32.to_le_bytes());
+    // NumberOfRvaAndSizes = 16
+    buf[0x104..0x108].copy_from_slice(&16u32.to_le_bytes());
+    buf
+}
+
+#[test]
+fn repack_executable_ranking_prefers_shipping_or_shortcut_and_rejects_helpers() {
+    use tk_core::detect::select_repack_executable;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let install_dir = tmp.path().join("MyGame");
+    let bin_dir = install_dir.join("Binaries/Win64");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    // Non-game helpers (even if huge) must be rejected
+    std::fs::write(
+        install_dir.join("unins000.exe"),
+        minimal_pe32plus_exe(64 * 1024),
+    )
+    .unwrap();
+    std::fs::write(
+        install_dir.join("dxsetup.exe"),
+        minimal_pe32plus_exe(64 * 1024),
+    )
+    .unwrap();
+    std::fs::write(
+        install_dir.join("UnityCrashHandler64.exe"),
+        minimal_pe32plus_exe(64 * 1024),
+    )
+    .unwrap();
+
+    let shipping = bin_dir.join("MyGame-Win64-Shipping.exe");
+    std::fs::write(&shipping, minimal_pe32plus_exe(4096)).unwrap();
+    std::fs::write(install_dir.join("Launcher.exe"), minimal_pe32plus_exe(1024)).unwrap();
+
+    let picked = select_repack_executable(&install_dir, "MyGame [FitGirl Repack]", &[]).unwrap();
+    assert_eq!(picked.path, shipping);
+}
+
+#[test]
+fn remove_game_entry_only_preserves_install_dir_and_clears_db_and_art() {
+    use tk_core::cleanup::remove_game_entry_only;
+    use tk_core::{GamePlatform, InstallOrigin, LinuwuxConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let install_dir = tmp.path().join("Games/PreservedGame");
+    let art_dir = tmp.path().join("cache/art");
+    let snapshots_dir = tmp.path().join("data/builds");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::create_dir_all(art_dir.join("1091500")).unwrap();
+    std::fs::create_dir_all(snapshots_dir.join("g-remove-test")).unwrap();
+
+    let game_file = install_dir.join("game.exe");
+    std::fs::write(&game_file, b"keep-me").unwrap();
+    let cover_file = art_dir.join("1091500/library_600x900.jpg");
+    std::fs::write(&cover_file, b"art").unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let game = GameEntry {
+        game_id: "g-remove-test".to_string(),
+        title: "Preserved Game".to_string(),
+        exe_path: game_file.clone(),
+        install_dir: install_dir.clone(),
+        prefix_path: PathBuf::new(),
+        steam_app_id: Some(1091500),
+        cover_path: Some(cover_file.clone()),
+        hero_path: None,
+        runner_id: "Proton-CachyOS".to_string(),
+        fsr4_mode: Fsr4Mode::Off,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: false,
+        gamescope_args: String::new(),
+        mangohud_enabled: false,
+        mangohud_config: String::new(),
+        playtime_seconds: 120,
+        last_played_at: None,
+        file_version: None,
+        is_running: false,
+        platform: GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
+        linuwux_config: LinuwuxConfig::default(),
+        install_origin: InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
+        working_dir: Some(install_dir.clone()),
+    };
+    db.upsert_game(&game).unwrap();
+    assert_eq!(db.list_games().unwrap().len(), 1);
+
+    remove_game_entry_only(&db, "g-remove-test", &art_dir, &snapshots_dir).unwrap();
+
+    assert!(db.list_games().unwrap().is_empty());
+    assert!(!cover_file.exists());
+    assert!(!snapshots_dir.join("g-remove-test").exists());
+    assert!(game_file.exists(), "install_dir files must be preserved");
 }

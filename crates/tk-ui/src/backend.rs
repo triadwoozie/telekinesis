@@ -102,6 +102,37 @@ pub enum BackendCommand {
     ScanExistingGameFolder {
         folder: PathBuf,
     },
+    DiscoverSteamGames,
+    ResolveSteamAppMetadata {
+        app_id: u32,
+    },
+    ScanLocalFolderPreview {
+        folder: PathBuf,
+    },
+    AddSteamGame {
+        app_id: u32,
+        title: String,
+        install_dir: PathBuf,
+        exe_path: Option<PathBuf>,
+        launch_args: String,
+    },
+    AddLocalGame {
+        folder: PathBuf,
+        exe_path: PathBuf,
+        title: Option<String>,
+        steam_app_id: Option<u32>,
+        launch_args: String,
+    },
+    StopGame {
+        game_id: String,
+    },
+    RefreshGameSteamArt {
+        game_id: String,
+        app_id: u32,
+    },
+    RemoveGameEntryOnly {
+        game_id: String,
+    },
     PauseJob {
         job_id: String,
     },
@@ -291,6 +322,14 @@ pub enum UiEvent {
         linuwux_version: Option<String>,
         umip_cmd: String,
     },
+    SteamGamesDiscovered(Vec<tk_core::steam_import::InstalledSteamGame>),
+    SteamAppMetadataResolved(Option<tk_core::steam::SteamArt>),
+    LocalFolderScanned {
+        folder: PathBuf,
+        exe_path: Option<PathBuf>,
+        steam_app_id: Option<u32>,
+        title: String,
+    },
 }
 
 pub struct BackendHandle {
@@ -458,11 +497,25 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                     });
                 }
 
+                type RunningSessionsMap = Arc<
+                    Mutex<
+                        HashMap<
+                            String,
+                            (
+                                tk_platform::game_process::RunningGameHandle,
+                                tokio::sync::mpsc::Sender<()>,
+                            ),
+                        >,
+                    >,
+                >;
+                let running_sessions: RunningSessionsMap = Arc::new(Mutex::new(HashMap::new()));
+
                 // Background 2-second telemetry & live process polling task
                 let db_tel = Arc::clone(&db);
                 let tx_tel = event_tx.clone();
                 let ctx_tel = ctx.clone();
                 let paths_tel = paths.clone();
+                let sessions_tel = Arc::clone(&running_sessions);
                 tokio::spawn(async move {
                     let mut sys = System::new().ok();
                     let mut awake_guard = tk_platform::awake::ScreenAwakeGuard::new();
@@ -486,7 +539,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             (g, s)
                         };
 
-                        let (running_ids, total_ram_mb, avail_ram_mb, cpu_usage_pct) =
+                        let (mut running_ids, total_ram_mb, avail_ram_mb, cpu_usage_pct) =
                             if let Some(ref mut s) = sys {
                                 s.refresh_memory();
                                 s.refresh_cpu_usage();
@@ -500,6 +553,12 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             } else {
                                 (HashSet::new(), 0, 0, 0.0)
                             };
+                        {
+                            let guard = sessions_tel.lock().await;
+                            for gid in guard.keys() {
+                                running_ids.insert(gid.clone());
+                            }
+                        }
 
                         if !running_ids.is_empty() {
                             let guard = db_tel.lock().await;
@@ -816,6 +875,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             },
                                             created_shortcut_path: None,
                                             staging_path: None,
+                                            working_dir: None,
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -1054,6 +1114,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             created_prefix_path: None,
                                             created_shortcut_path: item.shortcut_path,
                                             staging_path: None,
+                                            working_dir: None,
                                         };
                                         if g.upsert_game(&entry).is_ok() {
                                             imported.push(entry);
@@ -1128,6 +1189,501 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let _ = event_tx.send(UiEvent::Toast(message)).await;
                             ctx.request_repaint();
                         }
+                        BackendCommand::DiscoverSteamGames => {
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::spawn(async move {
+                                let games = tokio::task::spawn_blocking(
+                                    tk_core::steam_import::discover_installed_steam_games,
+                                )
+                                .await
+                                .unwrap_or_default();
+                                let _ = tx.send(UiEvent::SteamGamesDiscovered(games)).await;
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::ResolveSteamAppMetadata { app_id } => {
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let client = http_client.clone();
+                            let art_dir = paths.art_dir.clone();
+                            tokio::spawn(async move {
+                                let art = tk_core::steam::resolve_steam_art_by_appid(
+                                    &client, app_id, &art_dir,
+                                )
+                                .await
+                                .ok()
+                                .flatten();
+                                let _ = tx.send(UiEvent::SteamAppMetadataResolved(art)).await;
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::ScanLocalFolderPreview { folder } => {
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::spawn(async move {
+                                let folder_c = folder.clone();
+                                let (exe_path, steam_app_id, title) =
+                                    tokio::task::spawn_blocking(move || {
+                                        let detected = detect_primary_executable(&folder_c);
+                                        let exe = detected.as_ref().map(|d| d.path.clone());
+                                        let appid =
+                                            tk_core::steam_import::detect_local_steam_appid(
+                                                &folder_c,
+                                            );
+                                        let dir_name = if folder_c.is_file() {
+                                            folder_c
+                                                .parent()
+                                                .and_then(|p| p.file_name())
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("Imported Game")
+                                        } else {
+                                            folder_c
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("Imported Game")
+                                        };
+                                        let title = detected
+                                            .as_ref()
+                                            .and_then(|d| d.pe_metadata.as_ref())
+                                            .and_then(|m| m.product_name.clone())
+                                            .unwrap_or_else(|| dir_name.to_string());
+                                        (exe, appid, title)
+                                    })
+                                    .await
+                                    .unwrap_or((None, None, "Imported Game".to_string()));
+                                let _ = tx
+                                    .send(UiEvent::LocalFolderScanned {
+                                        folder,
+                                        exe_path,
+                                        steam_app_id,
+                                        title,
+                                    })
+                                    .await;
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::AddSteamGame {
+                            app_id,
+                            title,
+                            install_dir,
+                            exe_path,
+                            launch_args,
+                        } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let client = http_client.clone();
+                            let p = paths.clone();
+                            tokio::spawn(async move {
+                                let steam_art = tk_core::steam::resolve_steam_art_by_appid(
+                                    &client, app_id, &p.art_dir,
+                                )
+                                .await
+                                .ok()
+                                .flatten();
+                                let final_title = if title.trim().is_empty() {
+                                    steam_art
+                                        .as_ref()
+                                        .map(|a| a.name.clone())
+                                        .unwrap_or_else(|| format!("Steam App {app_id}"))
+                                } else {
+                                    title
+                                };
+                                let resolved_exe = exe_path.unwrap_or_default();
+                                let working_dir = resolved_exe
+                                    .parent()
+                                    .filter(|p| !p.as_os_str().is_empty())
+                                    .map(PathBuf::from)
+                                    .or_else(|| {
+                                        (!install_dir.as_os_str().is_empty())
+                                            .then(|| install_dir.clone())
+                                    });
+                                let platform = if cfg!(target_os = "linux")
+                                    && !resolved_exe.as_os_str().is_empty()
+                                    && resolved_exe
+                                        .extension()
+                                        .is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
+                                {
+                                    GamePlatform::LinuxNative
+                                } else {
+                                    GamePlatform::WindowsProton
+                                };
+                                let game = GameEntry {
+                                    game_id: format!("steam-{app_id}-{}", unix_now()),
+                                    title: final_title.clone(),
+                                    exe_path: resolved_exe,
+                                    install_dir,
+                                    prefix_path: PathBuf::new(),
+                                    steam_app_id: Some(app_id),
+                                    cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
+                                    hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+                                    runner_id: if cfg!(target_os = "windows") {
+                                        "Native".to_string()
+                                    } else {
+                                        "Steam".to_string()
+                                    },
+                                    fsr4_mode: Fsr4Mode::Off,
+                                    fsr4_indicator: false,
+                                    mlfg_upgrade: false,
+                                    gamescope_enabled: false,
+                                    gamescope_args: "-f -W 1920 -H 1080".to_string(),
+                                    mangohud_enabled: false,
+                                    mangohud_config: "fps,gpu_temp,cpu_temp,ram".to_string(),
+                                    playtime_seconds: 0,
+                                    last_played_at: None,
+                                    file_version: None,
+                                    is_running: false,
+                                    platform,
+                                    launch_args,
+                                    env_vars: Vec::new(),
+                                    gamemode_enabled: false,
+                                    ld_preload: None,
+                                    ld_library_path: None,
+                                    lutris_slug: None,
+                                    linuwux_config: LinuwuxConfig::default(),
+                                    install_origin: InstallOrigin::Steam,
+                                    created_prefix_path: None,
+                                    created_shortcut_path: None,
+                                    staging_path: None,
+                                    working_dir,
+                                };
+                                let g = db_c.lock().await;
+                                if let Err(e) = g.upsert_game(&game) {
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!("Failed to add Steam game: {e}")))
+                                        .await;
+                                } else {
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!("Added {final_title}")))
+                                        .await;
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::AddLocalGame {
+                            folder,
+                            exe_path,
+                            title,
+                            steam_app_id,
+                            launch_args,
+                        } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let client = http_client.clone();
+                            let p = paths.clone();
+                            tokio::spawn(async move {
+                                let game_dir = if folder.as_os_str().is_empty() {
+                                    exe_path
+                                        .parent()
+                                        .unwrap_or_else(|| std::path::Path::new("."))
+                                        .to_path_buf()
+                                } else if folder.is_file() {
+                                    folder.parent().unwrap_or(&folder).to_path_buf()
+                                } else {
+                                    folder
+                                };
+                                let detected = detect_primary_executable(&exe_path)
+                                    .or_else(|| detect_primary_executable(&game_dir));
+                                let final_exe = if exe_path.as_os_str().is_empty() {
+                                    detected
+                                        .as_ref()
+                                        .map(|d| d.path.clone())
+                                        .unwrap_or_else(|| game_dir.join("game.exe"))
+                                } else {
+                                    exe_path
+                                };
+                                let platform = if cfg!(target_os = "linux")
+                                    && final_exe
+                                        .extension()
+                                        .is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
+                                {
+                                    GamePlatform::LinuxNative
+                                } else {
+                                    GamePlatform::WindowsProton
+                                };
+                                let fallback_title = title
+                                    .filter(|t| !t.trim().is_empty())
+                                    .or_else(|| {
+                                        detected
+                                            .as_ref()
+                                            .and_then(|d| d.pe_metadata.as_ref())
+                                            .and_then(|m| m.product_name.clone())
+                                    })
+                                    .unwrap_or_else(|| {
+                                        game_dir
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("Imported Game")
+                                            .to_string()
+                                    });
+                                let detected_appid = steam_app_id.or_else(|| {
+                                    tk_core::steam_import::detect_local_steam_appid(&game_dir)
+                                });
+                                let steam_art = if let Some(aid) = detected_appid {
+                                    tk_core::steam::resolve_steam_art_by_appid(
+                                        &client, aid, &p.art_dir,
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                } else {
+                                    resolve_steam_art(&client, &fallback_title, &p.art_dir)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                };
+                                let final_title = steam_art
+                                    .as_ref()
+                                    .map(|a| a.name.clone())
+                                    .unwrap_or(fallback_title);
+                                let final_appid =
+                                    detected_appid.or_else(|| steam_art.as_ref().map(|a| a.app_id));
+                                let game_id = format!("game-{}", unix_now());
+                                #[cfg(target_os = "linux")]
+                                let prefix_dir = if platform == GamePlatform::WindowsProton {
+                                    let d = p.prefixes_dir.join(&game_id);
+                                    let _ = prepare_prefix(&p.base_template_dir, &d);
+                                    d
+                                } else {
+                                    PathBuf::new()
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let prefix_dir = PathBuf::new();
+                                #[cfg(target_os = "linux")]
+                                let linuwux_config = {
+                                    let linuwux_rep = detect_and_patch_linuwux(
+                                        &game_dir,
+                                        &final_title,
+                                        final_appid,
+                                    );
+                                    LinuwuxConfig {
+                                        enabled: linuwux_rep.detected,
+                                        proton_avx: linuwux_rep.detected
+                                            && linuwux_rep.is_ac_mirage,
+                                        ..Default::default()
+                                    }
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let linuwux_config = LinuwuxConfig::default();
+
+                                let g = db_c.lock().await;
+                                #[cfg(target_os = "linux")]
+                                let runner_id = if platform == GamePlatform::WindowsProton {
+                                    g.list_runners()
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .find(|r| {
+                                            r.kind == RunnerKind::ProtonCachyOs && r.is_active
+                                        })
+                                        .map(|r| r.runner_id)
+                                        .unwrap_or_else(|| "Proton-CachyOS".to_string())
+                                } else {
+                                    String::new()
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let runner_id = "Native".to_string();
+
+                                let working_dir = final_exe
+                                    .parent()
+                                    .filter(|p| !p.as_os_str().is_empty())
+                                    .map(PathBuf::from)
+                                    .or_else(|| Some(game_dir.clone()));
+
+                                let game = GameEntry {
+                                    game_id,
+                                    title: final_title.clone(),
+                                    exe_path: final_exe,
+                                    install_dir: game_dir,
+                                    prefix_path: prefix_dir.clone(),
+                                    steam_app_id: final_appid,
+                                    cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
+                                    hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+                                    runner_id,
+                                    fsr4_mode: if platform == GamePlatform::WindowsProton {
+                                        Fsr4Mode::Rdna4
+                                    } else {
+                                        Fsr4Mode::Off
+                                    },
+                                    fsr4_indicator: false,
+                                    mlfg_upgrade: false,
+                                    gamescope_enabled: false,
+                                    gamescope_args: "-f -W 1920 -H 1080".to_string(),
+                                    mangohud_enabled: false,
+                                    mangohud_config: "fps,gpu_temp,cpu_temp,ram".to_string(),
+                                    playtime_seconds: 0,
+                                    last_played_at: None,
+                                    file_version: detected
+                                        .and_then(|d| d.pe_metadata)
+                                        .and_then(|m| m.file_version),
+                                    is_running: false,
+                                    platform,
+                                    launch_args,
+                                    env_vars: Vec::new(),
+                                    gamemode_enabled: false,
+                                    ld_preload: None,
+                                    ld_library_path: None,
+                                    lutris_slug: None,
+                                    linuwux_config,
+                                    install_origin: InstallOrigin::Imported,
+                                    created_prefix_path: if prefix_dir.as_os_str().is_empty() {
+                                        None
+                                    } else {
+                                        Some(prefix_dir)
+                                    },
+                                    created_shortcut_path: None,
+                                    staging_path: None,
+                                    working_dir,
+                                };
+                                if let Err(e) = g.upsert_game(&game) {
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!("Failed to add game: {e}")))
+                                        .await;
+                                } else {
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!("Added {final_title}")))
+                                        .await;
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::RefreshGameSteamArt { game_id, app_id } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let client = http_client.clone();
+                            let art_dir = paths.art_dir.clone();
+                            tokio::spawn(async move {
+                                if let Ok(Some(art)) = tk_core::steam::resolve_steam_art_by_appid(
+                                    &client, app_id, &art_dir,
+                                )
+                                .await
+                                {
+                                    let g = db_c.lock().await;
+                                    if let Some(mut entry) = g
+                                        .list_games()
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .find(|x| x.game_id == game_id)
+                                    {
+                                        entry.steam_app_id = Some(app_id);
+                                        entry.cover_path = Some(art.cover_path);
+                                        entry.hero_path = Some(art.hero_path);
+                                        let _ = g.upsert_game(&entry);
+                                        let _ = tx
+                                            .send(UiEvent::GamesUpdated(
+                                                g.list_games().unwrap_or_default(),
+                                            ))
+                                            .await;
+                                        ctx_c.request_repaint();
+                                    }
+                                }
+                            });
+                        }
+                        BackendCommand::RemoveGameEntryOnly { game_id } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let p = paths.clone();
+                            let sessions = Arc::clone(&running_sessions);
+                            tokio::spawn(async move {
+                                if let Some((handle, stop_tx)) =
+                                    sessions.lock().await.remove(&game_id)
+                                {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        tk_platform::game_process::stop_managed_game_process(&handle)
+                                    })
+                                    .await;
+                                    let _ = stop_tx.send(()).await;
+                                }
+                                let g = db_c.lock().await;
+                                let title = g
+                                    .list_games()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|x| x.game_id == game_id)
+                                    .map(|x| x.title)
+                                    .unwrap_or_else(|| game_id.clone());
+                                match tk_core::cleanup::remove_game_entry_only(
+                                    &g,
+                                    &game_id,
+                                    &p.art_dir,
+                                    &p.builds_dir,
+                                ) {
+                                    Ok(()) => {
+                                        let _ = tx
+                                            .send(UiEvent::GamesUpdated(
+                                                g.list_games().unwrap_or_default(),
+                                            ))
+                                            .await;
+                                        let _ = tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Removed {title} from library (files preserved)"
+                                            )))
+                                            .await;
+                                    }
+                                    Err(e) => {
+                                        let _ = tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Failed to remove {title}: {e}"
+                                            )))
+                                            .await;
+                                    }
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        BackendCommand::StopGame { game_id } => {
+                            let sessions = Arc::clone(&running_sessions);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::spawn(async move {
+                                if let Some((handle, stop_tx)) =
+                                    sessions.lock().await.remove(&game_id)
+                                {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        tk_platform::game_process::stop_managed_game_process(&handle)
+                                    })
+                                    .await;
+                                    let _ = stop_tx.send(()).await;
+                                    match res {
+                                        Ok(Ok(())) => {
+                                            let _ = tx
+                                                .send(UiEvent::Toast(
+                                                    "Stopped game process".to_string(),
+                                                ))
+                                                .await;
+                                        }
+                                        Ok(Err(e)) => {
+                                            let _ = tx
+                                                .send(UiEvent::Toast(format!(
+                                                    "Stop warning: {e}"
+                                                )))
+                                                .await;
+                                        }
+                                        Err(e) => {
+                                            let _ = tx
+                                                .send(UiEvent::Toast(format!(
+                                                    "Stop task failed: {e}"
+                                                )))
+                                                .await;
+                                        }
+                                    }
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
                         BackendCommand::LaunchGame { game_id } => {
                             let (game_opt, runner_opt) = {
                                 let g = db.lock().await;
@@ -1142,6 +1698,39 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 (game, runner)
                             };
                             if let Some(mut game) = game_opt {
+                                if game.install_origin == InstallOrigin::Steam
+                                    && game.exe_path.as_os_str().is_empty()
+                                    && let Some(app_id) = game.steam_app_id
+                                {
+                                    if let Err(e) = tk_platform::game_process::launch_steam_uri(
+                                        app_id,
+                                        &game.launch_args,
+                                    ) {
+                                        let _ = event_tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Steam launch failed: {e}"
+                                            )))
+                                            .await;
+                                    } else {
+                                        game.last_played_at = Some(unix_now());
+                                        let g = db.lock().await;
+                                        let _ = g.upsert_game(&game);
+                                        let _ = event_tx
+                                            .send(UiEvent::GamesUpdated(
+                                                g.list_games().unwrap_or_default(),
+                                            ))
+                                            .await;
+                                        let _ = event_tx
+                                            .send(UiEvent::Toast(format!(
+                                                "Launched {} via Steam",
+                                                game.title
+                                            )))
+                                            .await;
+                                    }
+                                    ctx.request_repaint();
+                                    continue;
+                                }
+
                                 if !game.exe_path.exists() {
                                     let alerts = DefenderManager::query_quarantine_alerts(&[game
                                         .install_dir
@@ -1186,29 +1775,27 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     &[],
                                     linuwux_so.as_deref(),
                                 );
-                                #[cfg(target_os = "windows")]
-                                let spawn_res: Result<Option<std::process::Child>, String> =
-                                    tk_platform::windows::process::spawn_win32_process(
-                                        &PathBuf::from(&plan.program),
-                                        &plan.args,
-                                        &plan.working_dir,
-                                        &plan.envs,
-                                        false,
-                                        false,
-                                    )
-                                    .map(|_| None)
-                                    .map_err(|e| e.to_string());
-                                #[cfg(not(target_os = "windows"))]
-                                let spawn_res: Result<Option<std::process::Child>, String> =
-                                    std::process::Command::new(&plan.program)
-                                        .args(&plan.args)
-                                        .envs(plan.envs)
-                                        .current_dir(&plan.working_dir)
-                                        .spawn()
-                                        .map(Some)
-                                        .map_err(|e| e.to_string());
+                                let pfx_arg = if game.prefix_path.as_os_str().is_empty() {
+                                    None
+                                } else {
+                                    Some(game.prefix_path.join("pfx"))
+                                };
+                                let runner_dir_arg = runner_opt.as_ref().map(|r| r.install_dir.clone());
+                                let spawn_res = tk_platform::game_process::spawn_managed_game_process(
+                                    &plan,
+                                    pfx_arg.as_deref(),
+                                    runner_dir_arg.as_deref(),
+                                )
+                                .map_err(|e| e.to_string());
                                 match spawn_res {
-                                    Ok(mut child_opt) => {
+                                    Ok((proc_handle, child)) => {
+                                        let mut child_opt = Some(child);
+                                        let (stop_tx, mut stop_rx) =
+                                            tokio::sync::mpsc::channel::<()>(1);
+                                        running_sessions.lock().await.insert(
+                                            game.game_id.clone(),
+                                            (proc_handle, stop_tx),
+                                        );
                                         game.last_played_at = Some(unix_now());
                                         {
                                             let g = db.lock().await;
@@ -1230,6 +1817,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         let tx_mon = event_tx.clone();
                                         let ctx_mon = ctx.clone();
                                         let game_mon = game.clone();
+                                        let sessions_mon = Arc::clone(&running_sessions);
                                         tokio::spawn(async move {
                                             let mut sys_opt = sysinfo::System::new().ok();
                                             let mut last_checkpoint = std::time::Instant::now();
@@ -1237,7 +1825,12 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             let mut child_alive = child_opt.is_some();
 
                                             loop {
-                                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                                tokio::select! {
+                                                    _ = stop_rx.recv() => {
+                                                        break;
+                                                    }
+                                                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                                                }
 
                                                 if let Some(ch) = child_opt.as_mut() {
                                                     match ch.try_wait() {
@@ -1309,6 +1902,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                     break;
                                                 }
                                             }
+                                            sessions_mon.lock().await.remove(&game_mon.game_id);
 
                                             #[cfg(target_os = "linux")]
                                             if game_mon.linuwux_config.enabled
@@ -2519,7 +3113,7 @@ async fn run_install_pipeline(
     update_job(&job, &db, &tx, &ctx).await;
 
     let setup_exe = job.staging_dir.join("setup.exe");
-    if setup_exe.exists() {
+    let shortcut_targets_after = if setup_exe.exists() {
         let ge_dir = {
             let g = db.lock().await;
             g.list_runners()
@@ -2528,6 +3122,29 @@ async fn run_install_pipeline(
                 .find(|r| r.kind == RunnerKind::GeProton && r.is_active)
                 .map(|r| r.install_dir)
         };
+        let lnk_dirs: Vec<PathBuf> = {
+            #[cfg(target_os = "linux")]
+            {
+                let pfx = prefix_dir.join("pfx/drive_c/users/steamuser");
+                vec![
+                    pfx.join("AppData/Roaming/Microsoft/Windows/Start Menu"),
+                    pfx.join("Desktop"),
+                ]
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let mut dirs = Vec::new();
+                if let Some(app_data) = std::env::var_os("APPDATA") {
+                    dirs.push(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu"));
+                }
+                if let Some(profile) = std::env::var_os("USERPROFILE") {
+                    dirs.push(PathBuf::from(profile).join("Desktop"));
+                }
+                dirs
+            }
+        };
+        let lnk_before = tk_core::detect::snapshot_lnk_files(&lnk_dirs);
+
         let plan = build_repack_setup_plan(
             &setup_exe,
             &job.install_dir,
@@ -2570,7 +3187,20 @@ async fn run_install_pipeline(
                     .await;
             }
         }
-    }
+
+        let pfx_dir = prefix_dir.join("pfx");
+        tk_core::detect::collect_new_lnk_targets(
+            &lnk_dirs,
+            &lnk_before,
+            if cfg!(target_os = "linux") {
+                Some(&pfx_dir)
+            } else {
+                None
+            },
+        )
+    } else {
+        Vec::new()
+    };
 
     let seed_allowed = job.seed_override.unwrap_or(settings.seed_after_install);
     if job.auto_cleanup && !seed_allowed {
@@ -2584,11 +3214,23 @@ async fn run_install_pipeline(
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
-    let found_exe = find_primary_game_exe(&job.install_dir);
-    let (exe_path, pe_meta) = match found_exe {
-        Some((p, meta)) => (p, Some(meta)),
-        None => (job.install_dir.join("game.exe"), None),
+    let ranked_exe = tk_core::detect::select_repack_executable(
+        &job.install_dir,
+        &job.title,
+        &shortcut_targets_after,
+    );
+    let (exe_path, pe_meta) = match ranked_exe {
+        Some(det) => (det.path, det.pe_metadata),
+        None => match find_primary_game_exe(&job.install_dir) {
+            Some((p, meta)) => (p, Some(meta)),
+            None => (job.install_dir.join("game.exe"), None),
+        },
     };
+    let working_dir = exe_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(job.install_dir.clone()));
 
     #[cfg(target_os = "windows")]
     {
@@ -2744,6 +3386,7 @@ async fn run_install_pipeline(
         } else {
             None
         },
+        working_dir,
     };
 
     {

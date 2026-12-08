@@ -672,6 +672,7 @@ pub fn convert_lutris_game(
         },
         created_shortcut_path: None,
         staging_path: None,
+        working_dir: None,
     })
 }
 

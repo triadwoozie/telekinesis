@@ -163,6 +163,7 @@ pub enum InstallOrigin {
     #[default]
     Managed,
     Imported,
+    Steam,
 }
 
 impl InstallOrigin {
@@ -170,12 +171,14 @@ impl InstallOrigin {
         match self {
             Self::Managed => "managed",
             Self::Imported => "imported",
+            Self::Steam => "steam",
         }
     }
 
     pub fn from_db(s: &str) -> Self {
         match s {
             "imported" => Self::Imported,
+            "steam" => Self::Steam,
             _ => Self::Managed,
         }
     }
@@ -341,6 +344,8 @@ pub struct GameEntry {
     pub created_shortcut_path: Option<PathBuf>,
     #[serde(default)]
     pub staging_path: Option<PathBuf>,
+    #[serde(default)]
+    pub working_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
