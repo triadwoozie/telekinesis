@@ -39,3 +39,10 @@
 - **Userspace First:** Hypervisor/CPUID-faulting repacks run on standard `Proton-CachyOS` / `GE-Proton10-26` using `brcly/linuwux-runtime` (`~/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so`) injected via `LD_PRELOAD`.
 - **Non-Destructive `.ini` Patching:** Any `DenuvOwO.ini` or `Reflex.ini` found in a game directory is backed up to `<file>.bak` (if not already present) before rewriting `AutoLoad`/`AutoLoadHV` to `false`.
 - **Consent-Gated `pkexec`:** Telekinesis never runs `pkexec` or `sudo` automatically in the background. Bootloader `clearcpuid=umip` changes require the user to inspect the exact command and click **Apply & Reboot Later**; optional DKMS `cpuid_fault_emulation` swapping (`manage_dkms_module`) is opt-in per game and restores `kvm` / `kvm_amd` on process exit.
+
+## Quick Delete, Cancel Cleanup & Path Safety (`tk-core/src/cleanup.rs`)
+
+- **Ownership Tracking (`InstallOrigin`):** Every game in SQLite records `InstallOrigin::Managed` (installed by Telekinesis) or `InstallOrigin::Imported` (Lutris, folder scan, or Windows `C:\Games` / Start Menu import).
+- **Quick Delete Safeguard:** `Managed` games delete their game folder, staging directory, snapshots, shortcuts, and Telekinesis-owned prefix. `Imported` games only remove the library entry unless the user explicitly checks `Also delete game files from disk`.
+- **Path Safety Guard (`validate_safe_delete_path`):** Canonicalizes candidate paths before any recursive deletion and rejects `/`, drive roots (`C:\`), `/home`, `%USERPROFILE%`, `C:\Games` root, `~/Games` root, and OS system directories. Only strict child subdirectories under managed roots are permitted.
+- **Complete Cancel Cleanup:** Cancelling an active job terminates any spawned `setup.exe` process tree, deletes the torrent and partial files from `librqbit`, wipes `staging/<job_id>/` and any newly created install/prefix directory, and removes owned `defender_exclusions` and `install_jobs` rows.

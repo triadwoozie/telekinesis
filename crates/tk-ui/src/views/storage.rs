@@ -46,6 +46,10 @@ pub fn render_storage_view(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                         .inner_margin(Margin::symmetric(0, 20))
                         .show(ui, |ui| {
                             render_storage_contents(app, ui);
+                            let clearance = app.active_dock_clearance();
+                            if clearance > 0.0 {
+                                ui.add_space(clearance);
+                            }
                         });
                 });
         });

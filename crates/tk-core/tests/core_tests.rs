@@ -159,6 +159,13 @@ fn sqlite_persistence_round_trips() {
         error_message: None,
         created_at: 100,
         updated_at: 105,
+        created_prefix_path: None,
+        created_install_dir: false,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        download_mbps: 0.0,
+        verified_archives: 0,
+        total_archives: 0,
     };
     db.upsert_job(&job).unwrap();
     let jobs = db.list_jobs().unwrap();
@@ -194,6 +201,10 @@ fn sqlite_persistence_round_trips() {
         ld_library_path: None,
         lutris_slug: None,
         linuwux_config: Default::default(),
+        install_origin: tk_core::InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -596,6 +607,74 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
         tk_core::steam::find_lutris_coverart_replacement(&banner_dir.join("banner-only.jpg")),
         None
     );
+}
+
+#[test]
+fn incremental_md5_and_path_safety_and_lnk_parser_work() {
+    use tk_core::cleanup::validate_safe_delete_path;
+    use tk_core::hash::{parse_fitgirl_md5_file, verify_single_file_md5};
+    use tk_core::win_import::{is_uninstaller_or_helper_exe, parse_lnk_bytes};
+
+    // 1. Incremental per-file MD5
+    let tmp = tempdir().unwrap();
+    let md5_dir = tmp.path().join("MD5");
+    std::fs::create_dir_all(&md5_dir).unwrap();
+    let payload = b"fitgirl-bin-chunk";
+    std::fs::write(tmp.path().join("fg-01.bin"), payload).unwrap();
+    let expected_hex = tk_core::hash::md5_file_hex(&tmp.path().join("fg-01.bin")).unwrap();
+    std::fs::write(
+        md5_dir.join("fitgirl-bins.md5"),
+        format!("{expected_hex} *fg-01.bin\n"),
+    )
+    .unwrap();
+    let parsed = parse_fitgirl_md5_file(tmp.path(), "MD5/fitgirl-bins.md5").unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(verify_single_file_md5(tmp.path(), "fg-01.bin", &parsed[0].0).unwrap());
+
+    // 2. Path-safety validator
+    let games_root = tmp.path().join("Games");
+    let staging_root = tmp.path().join("staging");
+    std::fs::create_dir_all(games_root.join("MyGame")).unwrap();
+    std::fs::create_dir_all(staging_root.join("job-1")).unwrap();
+    let roots = [games_root.clone(), staging_root.clone()];
+
+    assert!(validate_safe_delete_path(std::path::Path::new("/"), &roots).is_err());
+    assert!(validate_safe_delete_path(std::path::Path::new("/home"), &roots).is_err());
+    assert!(validate_safe_delete_path(std::path::Path::new("C:\\"), &roots).is_err());
+    assert!(validate_safe_delete_path(std::path::Path::new("C:\\Games"), &roots).is_err());
+    assert!(validate_safe_delete_path(&games_root, &roots).is_err());
+    assert!(validate_safe_delete_path(&games_root.join("MyGame"), &roots).is_ok());
+    assert!(validate_safe_delete_path(&staging_root.join("job-1"), &roots).is_ok());
+
+    // 3. Pure-Rust .lnk binary shortcut parser
+    let mut lnk = vec![0u8; 76];
+    lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes()); // HeaderSize
+    // Flags: HasRelativePath (0x08) | HasWorkingDir (0x10) | HasArguments (0x20)
+    lnk[20..24].copy_from_slice(&0x38u32.to_le_bytes());
+    for s in [
+        "C:\\Games\\Cyberpunk\\bin\\game.exe",
+        "C:\\Games\\Cyberpunk",
+        "--skip-launcher",
+    ] {
+        lnk.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        lnk.extend_from_slice(s.as_bytes());
+    }
+    let shortcut = parse_lnk_bytes(&lnk).unwrap();
+    assert_eq!(
+        shortcut.target_path,
+        Some(PathBuf::from("C:\\Games\\Cyberpunk\\bin\\game.exe"))
+    );
+    assert_eq!(
+        shortcut.working_dir,
+        Some(PathBuf::from("C:\\Games\\Cyberpunk"))
+    );
+    assert_eq!(shortcut.arguments.as_deref(), Some("--skip-launcher"));
+    assert!(is_uninstaller_or_helper_exe(std::path::Path::new(
+        "C:\\Games\\MyGame\\unins000.exe"
+    )));
+    assert!(!is_uninstaller_or_helper_exe(std::path::Path::new(
+        "C:\\Games\\MyGame\\game.exe"
+    )));
 }
 
 #[test]

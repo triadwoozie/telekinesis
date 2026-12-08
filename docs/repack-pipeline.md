@@ -38,3 +38,9 @@
 
 - During `FinalizingLibrary` and `Scan Existing Folder`, `detect_and_patch_linuwux` checks for `DenuvOwO.ini`, `Reflex.ini`, `DenuvOwO.dll`, `reflex64.dll`, or `artifact` files, backs up `.ini` files to `.bak`, sets `AutoLoad=false` / `AutoLoadHV=false`, enables `linuwux_config.enabled = true`, and sets `PROTON_AVX=1` automatically only for *Assassin's Creed Mirage*.
 - At launch, `build_game_launch_plan_with_linuwux` prepends `LinUwUx.so` to `LD_PRELOAD` and injects `PROTON_AVX`, `LINUWUX_SYSCALL_HACK`, and `LINUWUX_WIN32U_FREE_GUARD` as configured.
+
+## Overlapped Download Prep & Incremental MD5
+
+- **Priority Ordering:** `tk-torrent` orders `MD5/*.md5`, `setup.exe`, and `_Redist/*` ahead of multi-GB `fg-XX.bin` volumes.
+- **Concurrent Preparation:** Target directory creation, Linux CoW prefix cloning (`reflink_copy`), and Steam `600x900` vertical cover art resolution execute concurrently while `.bin` volumes download.
+- **Incremental Per-File Verification:** As individual `.bin` archives reach 100% completion, `verify_single_file_md5` runs on `tokio::task::spawn_blocking` against `MD5/fitgirl-bins.md5` so already-verified archives are not re-hashed when the final archive completes.

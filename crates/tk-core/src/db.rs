@@ -1,7 +1,8 @@
 use crate::error::CoreError;
 use crate::models::{
     DefenderExclusionRecord, DependencyKind, Fsr4Mode, GameEntry, GamePlatform, GameSnapshot,
-    InstallJob, InstallStage, LinuwuxConfig, PrefixDependency, RunnerEntry, RunnerKind, Settings,
+    InstallJob, InstallOrigin, InstallStage, LinuwuxConfig, PrefixDependency, RunnerEntry,
+    RunnerKind, Settings,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -135,8 +136,18 @@ impl Database {
             ("ld_library_path", "TEXT"),
             ("lutris_slug", "TEXT"),
             ("linuwux_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("install_origin", "TEXT NOT NULL DEFAULT 'managed'"),
+            ("created_prefix_path", "TEXT"),
+            ("created_shortcut_path", "TEXT"),
+            ("staging_path", "TEXT"),
         ] {
             self.ensure_column("games", col, decl)?;
+        }
+        for (col, decl) in [
+            ("created_prefix_path", "TEXT"),
+            ("created_install_dir", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            self.ensure_column("install_jobs", col, decl)?;
         }
         for (col, decl) in [
             ("platform", "TEXT NOT NULL DEFAULT 'windows_proton'"),
@@ -199,8 +210,9 @@ impl Database {
             INSERT INTO install_jobs (
                 job_id, title, source_uri, staging_dir, install_dir, auto_cleanup,
                 ram_cap_mb, stage, progress, status_text, selected_files_json,
-                seed_override, error_message, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                seed_override, error_message, created_at, updated_at,
+                created_prefix_path, created_install_dir
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(job_id) DO UPDATE SET
                 title = excluded.title,
                 stage = excluded.stage,
@@ -209,7 +221,9 @@ impl Database {
                 selected_files_json = excluded.selected_files_json,
                 seed_override = excluded.seed_override,
                 error_message = excluded.error_message,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                created_prefix_path = excluded.created_prefix_path,
+                created_install_dir = excluded.created_install_dir
             "#,
             params![
                 job.job_id,
@@ -227,6 +241,10 @@ impl Database {
                 job.error_message,
                 job.created_at,
                 job.updated_at,
+                job.created_prefix_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                i64::from(job.created_install_dir),
             ],
         )?;
         Ok(())
@@ -244,6 +262,8 @@ impl Database {
             let seed_ov: Option<i64> = row.get("seed_override")?;
             let stage_str: String = row.get("stage")?;
             let progress: f64 = row.get("progress")?;
+            let created_pfx: Option<String> = row.get("created_prefix_path")?;
+            let created_dir: i64 = row.get("created_install_dir")?;
             Ok(InstallJob {
                 job_id: row.get("job_id")?,
                 title: row.get("title")?,
@@ -260,6 +280,13 @@ impl Database {
                 error_message: row.get("error_message")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
+                created_prefix_path: created_pfx.map(PathBuf::from),
+                created_install_dir: created_dir != 0,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                download_mbps: 0.0,
+                verified_archives: 0,
+                total_archives: 0,
             })
         })?;
         let mut out = Vec::new();
@@ -280,10 +307,11 @@ impl Database {
                 gamescope_enabled, gamescope_args, mangohud_enabled, mangohud_config,
                 playtime_seconds, last_played_at, file_version,
                 platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path,
-                lutris_slug, linuwux_config_json
+                lutris_slug, linuwux_config_json,
+                install_origin, created_prefix_path, created_shortcut_path, staging_path
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
             )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
@@ -311,7 +339,11 @@ impl Database {
                 ld_preload = excluded.ld_preload,
                 ld_library_path = excluded.ld_library_path,
                 lutris_slug = excluded.lutris_slug,
-                linuwux_config_json = excluded.linuwux_config_json
+                linuwux_config_json = excluded.linuwux_config_json,
+                install_origin = excluded.install_origin,
+                created_prefix_path = excluded.created_prefix_path,
+                created_shortcut_path = excluded.created_shortcut_path,
+                staging_path = excluded.staging_path
             "#,
             params![
                 game.game_id,
@@ -345,6 +377,16 @@ impl Database {
                 game.ld_library_path,
                 game.lutris_slug,
                 linuwux_json,
+                game.install_origin.to_db(),
+                game.created_prefix_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                game.created_shortcut_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                game.staging_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
             ],
         )?;
         self.conn.execute(
@@ -389,6 +431,10 @@ impl Database {
             let linuwux_json: String = row.get("linuwux_config_json")?;
             let linuwux_config: LinuwuxConfig =
                 serde_json::from_str(&linuwux_json).unwrap_or_default();
+            let origin_s: String = row.get("install_origin")?;
+            let created_pfx: Option<String> = row.get("created_prefix_path")?;
+            let created_sc: Option<String> = row.get("created_shortcut_path")?;
+            let staging_p: Option<String> = row.get("staging_path")?;
             Ok(GameEntry {
                 game_id: row.get("game_id")?,
                 title: row.get("title")?,
@@ -418,6 +464,10 @@ impl Database {
                 ld_library_path: row.get("ld_library_path")?,
                 lutris_slug: row.get("lutris_slug")?,
                 linuwux_config,
+                install_origin: InstallOrigin::from_db(&origin_s),
+                created_prefix_path: created_pfx.map(PathBuf::from),
+                created_shortcut_path: created_sc.map(PathBuf::from),
+                staging_path: staging_p.map(PathBuf::from),
             })
         })?;
         let mut out = Vec::new();
@@ -425,6 +475,32 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn delete_job(&self, job_id: &str) -> Result<(), CoreError> {
+        self.conn.execute(
+            "DELETE FROM install_jobs WHERE job_id = ?1",
+            params![job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_game(&self, game_id: &str) -> Result<(), CoreError> {
+        self.conn.execute(
+            "DELETE FROM launch_configs WHERE game_id = ?1",
+            params![game_id],
+        )?;
+        self.conn
+            .execute("DELETE FROM games WHERE game_id = ?1", params![game_id])?;
+        Ok(())
+    }
+
+    pub fn remove_defender_exclusions_by_owner(&self, owner_id: &str) -> Result<(), CoreError> {
+        self.conn.execute(
+            "DELETE FROM defender_exclusions WHERE owner_id = ?1",
+            params![owner_id],
+        )?;
+        Ok(())
     }
 
     pub fn add_dependency(&self, dep: &PrefixDependency) -> Result<i64, CoreError> {

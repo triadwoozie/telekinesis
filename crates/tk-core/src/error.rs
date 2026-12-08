@@ -8,6 +8,12 @@ pub enum CoreError {
     #[error("cleanup refused outside managed directories: {0}")]
     UnsafeCleanupTarget(String),
 
+    #[error("unsafe cleanup path rejected: {0}")]
+    UnsafeCleanupPath(std::path::PathBuf),
+
+    #[error("invalid Windows shortcut: {0}")]
+    InvalidShortcut(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

@@ -259,6 +259,33 @@ pub fn render_cover_card(
             game_id: game.game_id.clone(),
         });
     }
+    resp.context_menu(|ui| {
+        if !is_running && ui.button("Play").clicked() {
+            app.send_cmd(BackendCommand::LaunchGame {
+                game_id: game.game_id.clone(),
+            });
+            ui.close();
+        }
+        if ui.button("Inspect").clicked() {
+            app.inspector_game_id = Some(game.game_id.clone());
+            app.right_dock_open = true;
+            app.inspector_tab = InspectorTab::Inspector;
+            app.send_cmd(BackendCommand::LoadGameDetails {
+                game_id: game.game_id.clone(),
+            });
+            ui.close();
+        }
+        if ui
+            .button(RichText::new("Quick Delete").color(Color32::from_rgb(0x96, 0x44, 0x3a)))
+            .clicked()
+        {
+            app.inspector_game_id = Some(game.game_id.clone());
+            app.right_dock_open = true;
+            app.inspector_tab = InspectorTab::Inspector;
+            app.quick_delete_confirm = Some((game.game_id.clone(), false));
+            ui.close();
+        }
+    });
 
     // 46px card footer: 8px top padding + truncated 13px title + truncated 11px runner subtitle
     let footer_inner = Rect::from_min_max(

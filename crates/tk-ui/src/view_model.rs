@@ -294,6 +294,10 @@ mod tests {
             ld_library_path: None,
             lutris_slug: None,
             linuwux_config: Default::default(),
+            install_origin: tk_core::InstallOrigin::Managed,
+            created_prefix_path: None,
+            created_shortcut_path: None,
+            staging_path: None,
         }
     }
 

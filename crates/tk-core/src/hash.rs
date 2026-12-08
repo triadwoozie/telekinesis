@@ -29,7 +29,8 @@ pub fn parse_fitgirl_md5(content: &str) -> Vec<(String, String)> {
         if !hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let rel = rest.trim_start_matches([' ', '\t', '*']).replace('\\', "/");
+        let raw_rel = rest.trim_start_matches([' ', '\t', '*']).replace('\\', "/");
+        let rel = raw_rel.strip_prefix("../").unwrap_or(&raw_rel).to_string();
         if !rel.is_empty() {
             entries.push((hex_part.to_ascii_lowercase(), rel));
         }
@@ -144,4 +145,25 @@ pub fn sha512_file_hex(path: &Path) -> Result<String, CoreError> {
 pub fn verify_sha512_file(path: &Path, expected_hex: &str) -> Result<bool, CoreError> {
     let actual = sha512_file_hex(path)?;
     Ok(actual.eq_ignore_ascii_case(expected_hex.trim()))
+}
+
+/// Parses a FitGirl `.md5` manifest file under `base_dir` into `(expected_hex, rel_path)` pairs.
+pub fn parse_fitgirl_md5_file(
+    base_dir: &Path,
+    manifest_rel: &str,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let manifest_path = safe_join_under(base_dir, manifest_rel)?;
+    let content = std::fs::read_to_string(&manifest_path)?;
+    Ok(parse_fitgirl_md5(&content))
+}
+
+/// Verifies a single file under `base_dir` against an expected MD5 hex digest.
+pub fn verify_single_file_md5(
+    base_dir: &Path,
+    rel_path: &str,
+    expected_hex: &str,
+) -> Result<bool, CoreError> {
+    let target = safe_join_under(base_dir, rel_path)?;
+    let actual = md5_file_hex(&target)?;
+    Ok(actual.eq_ignore_ascii_case(expected_hex))
 }

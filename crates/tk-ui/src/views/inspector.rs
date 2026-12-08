@@ -5,10 +5,10 @@ use eframe::egui::{
     self, Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
     vec2,
 };
-#[cfg(not(target_os = "linux"))]
-use tk_core::GamePlatform;
 #[cfg(target_os = "linux")]
-use tk_core::{Fsr4Mode, GamePlatform};
+use tk_core::{Fsr4Mode, GamePlatform, InstallOrigin};
+#[cfg(not(target_os = "linux"))]
+use tk_core::{GamePlatform, InstallOrigin};
 
 pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &mut Ui) {
     ui.set_max_width(ui.available_width());
@@ -637,6 +637,91 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             });
         }
     });
+
+    ui.add_space(12.0);
+    let mut confirm_open = app
+        .quick_delete_confirm
+        .as_ref()
+        .is_some_and(|(id, _)| id == &game.game_id);
+    if !confirm_open {
+        let btn_w = ui.available_width();
+        let (del_rect, del_resp) = ui.allocate_exact_size(vec2(btn_w, 30.0), Sense::click());
+        let bg = if del_resp.hovered() {
+            Color32::from_rgb(0x96, 0x44, 0x3a)
+        } else {
+            Color32::from_rgb(0x2a, 0x1b, 0x19)
+        };
+        ui.painter()
+            .rect_filled(del_rect, theme::RADIUS_CONTROL, bg);
+        ui.painter().rect_stroke(
+            del_rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            del_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Quick Delete",
+            theme::body_font(),
+            theme::TEXT_PRIMARY,
+        );
+        if del_resp.clicked() {
+            app.quick_delete_confirm = Some((game.game_id.clone(), false));
+        }
+    } else {
+        let mut delete_disk = app
+            .quick_delete_confirm
+            .as_ref()
+            .map(|(_, d)| *d)
+            .unwrap_or(false);
+        Frame::new()
+            .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)))
+            .corner_radius(theme::RADIUS_CONTROL)
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                ui.label(
+                    RichText::new(if game.install_origin == InstallOrigin::Managed {
+                        "Delete game folder, snapshots, prefix & SQLite entry?"
+                    } else {
+                        "Remove imported game from Telekinesis library?"
+                    })
+                    .size(11.5)
+                    .color(theme::TEXT_PRIMARY),
+                );
+                if game.install_origin == InstallOrigin::Imported {
+                    ui.add_space(4.0);
+                    widgets::checkbox(ui, &mut delete_disk, "Also delete game files from disk");
+                    if let Some((_, ref mut d)) = app.quick_delete_confirm {
+                        *d = delete_disk;
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let action_lbl = if game.install_origin == InstallOrigin::Managed {
+                        "Delete Everything"
+                    } else {
+                        "Remove from Library"
+                    };
+                    if widgets::coral_destructive_button(ui, action_lbl, 136.0, 26.0).clicked() {
+                        app.send_cmd(BackendCommand::QuickDeleteGame {
+                            game_id: game.game_id.clone(),
+                            delete_disk_files: delete_disk,
+                        });
+                        app.quick_delete_confirm = None;
+                        app.right_dock_open = false;
+                        app.inspector_game_id = None;
+                    }
+                    if widgets::secondary_button(ui, None, "Cancel", None, 26.0).clicked() {
+                        confirm_open = false;
+                        let _ = confirm_open;
+                        app.quick_delete_confirm = None;
+                    }
+                });
+            });
+    }
 }
 
 fn section_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {

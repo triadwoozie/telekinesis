@@ -68,6 +68,10 @@ fn linux_launch_plan_assembles_gamescope_mangohud_and_fsr4_envs() {
         ld_library_path: None,
         lutris_slug: None,
         linuwux_config: Default::default(),
+        install_origin: tk_core::InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
     };
 
     let runner = RunnerEntry {
@@ -167,6 +171,10 @@ fn linux_native_launch_plan_bypasses_proton_and_uses_mangoapp() {
         ld_library_path: Some("/games/celeste/lib".to_string()),
         lutris_slug: Some("celeste".to_string()),
         linuwux_config: Default::default(),
+        install_origin: tk_core::InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
     };
 
     let plan = build_game_launch_plan(&game, None, &["--extra".to_string()]);
@@ -299,6 +307,10 @@ fn linuwux_launch_plan_injects_ld_preload_and_env_flags() {
             win32u_free_guard: true,
             manage_dkms_module: false,
         },
+        install_origin: tk_core::InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
     };
 
     let so_path = PathBuf::from("/home/user/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so");

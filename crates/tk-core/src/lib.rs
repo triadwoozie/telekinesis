@@ -1,4 +1,5 @@
 pub mod classifier;
+pub mod cleanup;
 pub mod db;
 pub mod defender_scope;
 pub mod detect;
@@ -13,6 +14,7 @@ pub mod paths;
 pub mod pe;
 pub mod repack_verify;
 pub mod steam;
+pub mod win_import;
 
 pub use db::Database;
 pub use error::CoreError;

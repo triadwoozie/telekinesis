@@ -16,6 +16,8 @@ use tk_core::DefenderPromptMode;
 use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_bytes};
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{LutrisDiscoveredGame, PrefixImportMode};
+#[cfg(target_os = "windows")]
+use tk_core::win_import::WindowsDiscoveredGame;
 use tk_core::{
     AppPaths, DefenderExclusionRecord, DriveSpaceInfo, GameEntry, GameSnapshot, InstallJob,
     InstallStage, PrefixDependency, RamCapMode, RunnerEntry, Settings,
@@ -37,6 +39,13 @@ pub(crate) struct DefenderConsentState {
     pub auto_cleanup: bool,
     pub ram_cap_mb: Option<u32>,
     pub selected_files: Vec<usize>,
+}
+
+#[cfg(target_os = "windows")]
+pub struct WindowsImportModalState {
+    pub items: Vec<WindowsDiscoveredGame>,
+    pub selected: Vec<bool>,
+    pub dont_ask_again: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -111,6 +120,9 @@ pub struct TelekinesisApp {
     pub(crate) settings_defender_auto: bool,
     #[cfg(target_os = "linux")]
     lutris_modal: Option<LutrisImportModalState>,
+    #[cfg(target_os = "windows")]
+    windows_import_modal: Option<WindowsImportModalState>,
+    pub(crate) quick_delete_confirm: Option<(String, bool)>,
     pub(crate) defender_status: DefenderComputerStatus,
     pub(crate) defender_exclusions: Vec<DefenderExclusionRecord>,
     pub(crate) quarantine_alerts: Vec<QuarantineAlert>,
@@ -220,6 +232,9 @@ impl TelekinesisApp {
             settings_defender_auto: true,
             #[cfg(target_os = "linux")]
             lutris_modal: None,
+            #[cfg(target_os = "windows")]
+            windows_import_modal: None,
+            quick_delete_confirm: None,
             defender_status: DefenderComputerStatus::default(),
             defender_exclusions: Vec::new(),
             quarantine_alerts: Vec::new(),
@@ -235,6 +250,14 @@ impl TelekinesisApp {
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
+        }
+    }
+
+    pub fn active_dock_clearance(&self) -> f32 {
+        if active_jobs(&self.jobs).is_empty() {
+            0.0
+        } else {
+            164.0
         }
     }
 
@@ -363,6 +386,15 @@ impl TelekinesisApp {
                         prefix_mode: PrefixImportMode::InPlace,
                         checked_paths: report.checked_paths,
                         errors: report.errors,
+                    });
+                }
+                #[cfg(target_os = "windows")]
+                UiEvent::WindowsGamesDiscovered(items) => {
+                    let selected = vec![true; items.len()];
+                    self.windows_import_modal = Some(WindowsImportModalState {
+                        items,
+                        selected,
+                        dont_ask_again: false,
                     });
                 }
                 UiEvent::DefenderStateLoaded {
@@ -823,51 +855,69 @@ impl TelekinesisApp {
                     .id_salt("library_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        Frame::NONE.inner_margin(Margin::symmetric(24, 20)).show(
-                            ui,
-                            |ui| match self.view_mode {
-                                ViewMode::Grid => {
-                                    let avail = ui.available_width();
-                                    let metrics =
-                                        crate::views::library::compute_poster_grid_metrics(avail);
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(24, 20))
+                            .show(ui, |ui| {
+                                match self.view_mode {
+                                    ViewMode::Grid => {
+                                        let avail = ui.available_width();
+                                        let metrics =
+                                            crate::views::library::compute_poster_grid_metrics(
+                                                avail,
+                                            );
 
-                                    let mut items: Vec<(Option<GameEntry>, Option<InstallJob>)> =
-                                        installing.into_iter().map(|j| (None, Some(j))).collect();
-                                    items.extend(
-                                        filtered_games.into_iter().map(|g| (Some(g), None)),
-                                    );
+                                        let mut items: Vec<(
+                                            Option<GameEntry>,
+                                            Option<InstallJob>,
+                                        )> = installing
+                                            .into_iter()
+                                            .map(|j| (None, Some(j)))
+                                            .collect();
+                                        items.extend(
+                                            filtered_games.into_iter().map(|g| (Some(g), None)),
+                                        );
 
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = metrics.gutter;
-                                        for row in items.chunks(metrics.cols) {
-                                            ui.horizontal_top(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = metrics.gutter;
+                                            for row in items.chunks(metrics.cols) {
+                                                ui.horizontal_top(|ui| {
                                                 ui.spacing_mut().item_spacing.x = metrics.gutter;
                                                 for (g_opt, j_opt) in row {
                                                     if let Some(g) = g_opt {
                                                         crate::views::library::render_cover_card(
                                                             self, ctx, ui, g, metrics,
                                                         );
-                                                    } else if let Some(j) = j_opt {
-                                                        render_installing_card(
+                                                    } else if let Some(j) = j_opt
+                                                        && render_installing_card(
                                                             ui,
                                                             j,
                                                             metrics.cover_w,
                                                             metrics.cover_h,
+                                                        )
+                                                    {
+                                                        self.send_cmd(
+                                                            BackendCommand::CancelJob {
+                                                                job_id: j.job_id.clone(),
+                                                            },
                                                         );
                                                     }
                                                 }
                                             });
+                                            }
+                                        });
+                                    }
+                                    ViewMode::List => {
+                                        for g in &filtered_games {
+                                            self.render_list_row(ctx, ui, g);
+                                            ui.add_space(8.0);
                                         }
-                                    });
-                                }
-                                ViewMode::List => {
-                                    for g in &filtered_games {
-                                        self.render_list_row(ctx, ui, g);
-                                        ui.add_space(8.0);
                                     }
                                 }
-                            },
-                        );
+                                let clearance = self.active_dock_clearance();
+                                if clearance > 0.0 {
+                                    ui.add_space(clearance);
+                                }
+                            });
                     });
             });
 
@@ -1338,6 +1388,7 @@ impl TelekinesisApp {
                                                 });
                                             });
                                     }
+                                    ui.add_space(self.active_dock_clearance());
                                 });
                             },
                         );
@@ -1629,6 +1680,9 @@ impl TelekinesisApp {
     }
 
     fn render_job_card(&self, ui: &mut Ui, job: &InstallJob, width: f32) {
+        let elapsed = ui.ctx().input(|i| i.time);
+        let is_active = !job.stage.is_terminal() && job.stage != InstallStage::Paused;
+
         Frame::new()
             .fill(theme::CARD_BG)
             .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -1653,20 +1707,80 @@ impl TelekinesisApp {
                             );
                         });
                     });
-                    ui.add_space(6.0);
-                    let anim_prog = ui.ctx().animate_value_with_time(
-                        egui::Id::new(("dl_prog", &job.job_id)),
-                        job.progress,
-                        0.14,
-                    );
-                    widgets::progress_bar(ui, anim_prog, inner_w, 6.0, theme::ACCENT_PRIMARY);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&job.status_text)
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
+                    ui.add_space(12.0);
+
+                    // Centered vertical progress block: 44x44 spoon + rotating verb + 8px bar
+                    ui.vertical_centered(|ui| {
+                        widgets::spoon_anim::render_spoon_widget(ui, 44.0, is_active);
+                        ui.add_space(8.0);
+
+                        let verb = widgets::install_verbs::install_status_verb(job.stage, elapsed);
+                        let pulse = if is_active {
+                            0.70 + 0.30 * ((elapsed as f32 * 3.0).sin() * 0.5 + 0.5)
+                        } else {
+                            0.85
+                        };
+                        let verb_col = Color32::from_rgba_unmultiplied(
+                            theme::ACCENT_TELEMETRY.r(),
+                            theme::ACCENT_TELEMETRY.g(),
+                            theme::ACCENT_TELEMETRY.b(),
+                            (255.0 * pulse).round() as u8,
                         );
+                        let mut job_line = egui::text::LayoutJob::default();
+                        job_line.append(
+                            &format!("{verb}..."),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(13.5),
+                                color: verb_col,
+                                ..Default::default()
+                            },
+                        );
+                        job_line.append(
+                            &format!(" · {} ({:.0}%)", job.status_text, job.progress * 100.0),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(12.5),
+                                color: Color32::from_rgb(0xb4, 0xb4, 0xbc),
+                                ..Default::default()
+                            },
+                        );
+                        ui.label(job_line);
+                        ui.add_space(10.0);
+
+                        let anim_prog = ui.ctx().animate_value_with_time(
+                            egui::Id::new(("dl_prog", &job.job_id)),
+                            job.progress.clamp(0.0, 1.0),
+                            0.15,
+                        );
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(vec2(inner_w, 8.0), Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(
+                            bar_rect,
+                            CornerRadius::same(4),
+                            Color32::from_rgb(0x16, 0x17, 0x1a),
+                        );
+                        p.rect_stroke(
+                            bar_rect,
+                            CornerRadius::same(4),
+                            Stroke::new(1.0_f32, theme::BORDER),
+                            StrokeKind::Inside,
+                        );
+                        if anim_prog > 0.005 {
+                            p.rect_filled(
+                                Rect::from_min_size(
+                                    bar_rect.min,
+                                    vec2((bar_rect.width() * anim_prog).max(8.0), 8.0),
+                                ),
+                                CornerRadius::same(4),
+                                theme::ACCENT_PRIMARY,
+                            );
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !job.stage.is_terminal() {
                                 if widgets::secondary_button(ui, None, "Cancel", None, 26.0)
@@ -2725,14 +2839,140 @@ impl eframe::App for TelekinesisApp {
         self.render_deps_modal(&ctx);
         #[cfg(target_os = "linux")]
         self.render_lutris_modal(&ctx);
+        #[cfg(target_os = "windows")]
+        self.render_windows_import_modal(&ctx);
         self.render_defender_consent_modal(&ctx);
         #[cfg(target_os = "linux")]
         self.render_umip_modal(&ctx);
+
+        let active = active_jobs(&self.jobs);
+        match widgets::bottom_dock::render_bottom_dock(&ctx, &active) {
+            widgets::bottom_dock::BottomDockAction::None => {}
+            widgets::bottom_dock::BottomDockAction::OpenDownloads => {
+                self.nav.push(NavRoute::Downloads);
+            }
+            widgets::bottom_dock::BottomDockAction::Pause(id) => {
+                self.send_cmd(BackendCommand::PauseJob { job_id: id });
+            }
+            widgets::bottom_dock::BottomDockAction::Resume(id) => {
+                self.send_cmd(BackendCommand::ResumeJob { job_id: id });
+            }
+            widgets::bottom_dock::BottomDockAction::Cancel(id) => {
+                self.send_cmd(BackendCommand::CancelJob { job_id: id });
+            }
+        }
         self.handle_screenshot_hook(&ctx);
     }
 }
 
-fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f32) {
+#[cfg(target_os = "windows")]
+impl TelekinesisApp {
+    fn render_windows_import_modal(&mut self, ctx: &egui::Context) {
+        let Some(ref mut modal) = self.windows_import_modal else {
+            return;
+        };
+        let mut close_modal = false;
+        let mut import_chosen: Option<Vec<WindowsDiscoveredGame>> = None;
+        let mut save_dont_ask = false;
+
+        let offset_y = modal_backdrop_and_offset(ctx, "win_import_modal");
+        egui::Window::new("Import Installed Games")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
+            .fixed_size(vec2(520.0, 400.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::CARD_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CARD)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Import Installed Games")
+                            .size(theme::FONT_TITLE)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::secondary_button(ui, None, "Select All", None, 26.0).clicked() {
+                            modal.selected.fill(true);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Detected installed games in C:\\Games and Start Menu.")
+                        .size(12.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+
+                ScrollArea::vertical()
+                    .id_salt("win_import_list")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for (idx, item) in modal.items.iter().enumerate() {
+                            if let Some(checked) = modal.selected.get_mut(idx) {
+                                widgets::checkbox(ui, checked, &item.title);
+                            }
+                        }
+                    });
+
+                ui.add_space(10.0);
+                widgets::checkbox(ui, &mut modal.dont_ask_again, "Don't ask again on startup");
+                ui.add_space(10.0);
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let chosen: Vec<WindowsDiscoveredGame> = modal
+                        .items
+                        .iter()
+                        .zip(modal.selected.iter())
+                        .filter(|&(_, &ok)| ok)
+                        .map(|(item, _)| item.clone())
+                        .collect();
+                    if widgets::primary_button(
+                        ui,
+                        Some(icons::CHECK),
+                        &format!("Import Selected ({})", chosen.len()),
+                        None,
+                        32.0,
+                    )
+                    .clicked()
+                        && !chosen.is_empty()
+                    {
+                        import_chosen = Some(chosen);
+                        save_dont_ask = modal.dont_ask_again;
+                        close_modal = true;
+                    }
+                    if widgets::secondary_button(ui, None, "Not Now", None, 32.0).clicked() {
+                        save_dont_ask = modal.dont_ask_again;
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if save_dont_ask {
+            self.settings.prompt_windows_import = false;
+            self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
+        }
+        if let Some(items) = import_chosen {
+            self.send_cmd(BackendCommand::ImportWindowsGames { items });
+        }
+        if close_modal {
+            self.windows_import_modal = None;
+        }
+    }
+}
+
+fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f32) -> bool {
+    let mut cancel_clicked = false;
+    let elapsed = ui.ctx().input(|i| i.time);
+    let is_active = !job.stage.is_terminal() && job.stage != InstallStage::Paused;
+
     ui.vertical(|ui| {
         ui.set_width(width);
         let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
@@ -2744,29 +2984,31 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
             Stroke::new(1.0_f32, theme::BORDER),
             StrokeKind::Inside,
         );
-        p.text(
-            pos2(rect.center().x, rect.center().y - 8.0),
-            Align2::CENTER_CENTER,
-            &job.title,
-            theme::body_font(),
-            theme::TEXT_PRIMARY,
-        );
-        p.text(
-            pos2(rect.center().x, rect.center().y + 10.0),
-            Align2::CENTER_CENTER,
-            job.stage.as_str(),
-            theme::caption_font(),
-            theme::ACCENT_TELEMETRY,
-        );
+
+        let overlay_rect = Rect::from_center_size(rect.center(), vec2(width - 16.0, 96.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_rect), |ui| {
+            ui.vertical_centered(|ui| {
+                widgets::spoon_anim::render_spoon_widget(ui, 28.0, is_active);
+                ui.add_space(6.0);
+                let verb = widgets::install_verbs::install_status_verb(job.stage, elapsed);
+                let pill_text = format!("{verb}... {:.0}%", job.progress * 100.0);
+                widgets::status_pill(ui, &pill_text, theme::GOLD_TINT_BG, theme::ACCENT_TELEMETRY);
+                ui.add_space(6.0);
+                if widgets::secondary_button(ui, None, "Cancel", None, 22.0).clicked() {
+                    cancel_clicked = true;
+                }
+            });
+        });
 
         let bar = Rect::from_min_max(
             pos2(rect.min.x + 1.0, rect.max.y - 5.0),
             pos2(rect.max.x - 1.0, rect.max.y - 1.0),
         );
-        p.rect_filled(bar, CornerRadius::ZERO, theme::TRACK_BG);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::ZERO, theme::TRACK_BG);
         let fill_w = bar.width() * job.progress.clamp(0.0, 1.0);
         if fill_w > 0.5 {
-            p.rect_filled(
+            ui.painter().rect_filled(
                 Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
                 CornerRadius::ZERO,
                 theme::ACCENT_PRIMARY,
@@ -2774,18 +3016,22 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
         }
 
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(&job.title)
-                .size(theme::FONT_BODY)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
+        ui.add(
+            egui::Label::new(
+                RichText::new(&job.title)
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .truncate(),
         );
         ui.label(
             RichText::new(format!("Installing {:.0}%", job.progress * 100.0))
-                .size(theme::FONT_CAPTION)
+                .size(11.0)
                 .color(theme::ACCENT_TELEMETRY),
         );
     });
+    cancel_clicked
 }
 
 fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {

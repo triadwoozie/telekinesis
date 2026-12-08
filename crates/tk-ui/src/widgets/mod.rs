@@ -1,6 +1,10 @@
 //! Longshot v1.3.1 & Alakazam-gold Telekinesis widgets with Phosphor icons.
 #![allow(dead_code)]
 
+pub mod bottom_dock;
+pub mod install_verbs;
+pub mod spoon_anim;
+
 use crate::{icons, theme};
 use egui::{
     Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,

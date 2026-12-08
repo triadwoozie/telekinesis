@@ -355,6 +355,19 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     "Import installed Wine and native Linux games, env vars, and DLL overrides from Lutris.",
                                 );
                             }
+                            #[cfg(target_os = "windows")]
+                            {
+                                section_label(ui, "LIBRARY & IMPORTS");
+                                if outline_pill_button(ui, "Import from C:\\Games & Start Menu")
+                                    .clicked()
+                                {
+                                    app.send_cmd(BackendCommand::DiscoverWindowsGames);
+                                }
+                                helper_caption(
+                                    ui,
+                                    "Scan C:\\Games and Start Menu shortcuts for installed games.",
+                                );
+                            }
 
                             // 6. BITTORRENT & SEEDING
                             section_label(ui, "BITTORRENT & SEEDING");
@@ -659,7 +672,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 .size(11.5)
                                 .color(SECTION_LABEL_COLOR),
                             );
-                            ui.add_space(28.0);
+                            ui.add_space(28.0 + app.active_dock_clearance());
                         });
                     });
                 });

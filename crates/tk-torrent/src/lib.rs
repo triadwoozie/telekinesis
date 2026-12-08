@@ -1,7 +1,9 @@
+use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions,
 };
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -150,6 +152,26 @@ impl TorrentEngine {
         max_download_kbps: u64,
         max_upload_kbps: u64,
     ) -> Result<Arc<ManagedTorrent>, TorrentError> {
+        self.start_selective_download_with_peers(
+            source_uri,
+            staging_dir,
+            selected_indices,
+            max_download_kbps,
+            max_upload_kbps,
+            Vec::new(),
+        )
+        .await
+    }
+
+    pub async fn start_selective_download_with_peers(
+        &self,
+        source_uri: &str,
+        staging_dir: &Path,
+        selected_indices: Vec<usize>,
+        max_download_kbps: u64,
+        max_upload_kbps: u64,
+        initial_peers: Vec<SocketAddr>,
+    ) -> Result<Arc<ManagedTorrent>, TorrentError> {
         std::fs::create_dir_all(staging_dir).map_err(tk_core::CoreError::Io)?;
         let add = if source_uri.starts_with("magnet:")
             || source_uri.starts_with("http://")
@@ -165,6 +187,11 @@ impl TorrentEngine {
             overwrite: true,
             output_folder: Some(staging_dir.to_string_lossy().to_string()),
             ratelimits: build_limits(max_download_kbps, max_upload_kbps),
+            initial_peers: if initial_peers.is_empty() {
+                None
+            } else {
+                Some(initial_peers)
+            },
             ..Default::default()
         };
 
@@ -174,6 +201,18 @@ impl TorrentEngine {
             | AddTorrentResponse::AlreadyManaged(_, handle) => Ok(handle),
             AddTorrentResponse::ListOnly(_) => Err(TorrentError::UnexpectedState),
         }
+    }
+
+    pub async fn delete_torrent(&self, id: usize, delete_files: bool) -> Result<(), TorrentError> {
+        self.session
+            .delete(TorrentIdOrHash::Id(id), delete_files)
+            .await?;
+        Ok(())
+    }
+
+    pub fn read_file_progress(handle: &ManagedTorrent) -> Vec<(usize, u64)> {
+        let stats = handle.stats();
+        stats.file_progress.into_iter().enumerate().collect()
     }
 
     pub async fn pause(&self, handle: &Arc<ManagedTorrent>) -> Result<(), TorrentError> {
@@ -209,6 +248,31 @@ impl TorrentEngine {
             finished: stats.finished,
         }
     }
+}
+
+/// Orders selected file indices so small control/hash/redist files (`MD5/*.md5`,
+/// `setup.exe`, `_Redist/*`) are prioritized ahead of large `.bin` data volumes.
+pub fn order_priority_indices(files: &[ClassifiedTorrentFile], selected: &[usize]) -> Vec<usize> {
+    let mut out = selected.to_vec();
+    out.sort_by_key(|&idx| {
+        let Some(f) = files.iter().find(|f| f.index == idx) else {
+            return (3u8, u64::MAX);
+        };
+        let lower = f.relative_path.to_ascii_lowercase();
+        let tier =
+            if lower.ends_with(".md5") || lower.contains("md5/") || lower.ends_with("quicksfv.exe")
+            {
+                0
+            } else if lower.ends_with("setup.exe") || lower.contains("_redist/") {
+                1
+            } else if !lower.ends_with(".bin") {
+                2
+            } else {
+                3
+            };
+        (tier, f.size_bytes)
+    });
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -49,6 +49,12 @@ pub struct Settings {
     pub ram_cap_mode: RamCapMode,
     #[serde(default)]
     pub defender_prompt_mode: DefenderPromptMode,
+    #[serde(default = "default_true")]
+    pub prompt_windows_import: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Settings {
@@ -63,6 +69,7 @@ impl Settings {
             seed_ratio_cap: 1.0,
             ram_cap_mode: RamCapMode::Auto,
             defender_prompt_mode: DefenderPromptMode::AskBeforeRepackInstalls,
+            prompt_windows_import: true,
         }
     }
 }
@@ -120,6 +127,29 @@ impl InstallStage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InstallOrigin {
+    #[default]
+    Managed,
+    Imported,
+}
+
+impl InstallOrigin {
+    pub fn to_db(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::Imported => "imported",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "imported" => Self::Imported,
+            _ => Self::Managed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallJob {
     pub job_id: String,
@@ -137,6 +167,20 @@ pub struct InstallJob {
     pub error_message: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub created_prefix_path: Option<PathBuf>,
+    #[serde(default)]
+    pub created_install_dir: bool,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub download_mbps: f32,
+    #[serde(default)]
+    pub verified_archives: usize,
+    #[serde(default)]
+    pub total_archives: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +302,14 @@ pub struct GameEntry {
     pub lutris_slug: Option<String>,
     #[serde(default)]
     pub linuwux_config: LinuwuxConfig,
+    #[serde(default)]
+    pub install_origin: InstallOrigin,
+    #[serde(default)]
+    pub created_prefix_path: Option<PathBuf>,
+    #[serde(default)]
+    pub created_shortcut_path: Option<PathBuf>,
+    #[serde(default)]
+    pub staging_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

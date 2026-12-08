@@ -638,7 +638,7 @@ pub fn convert_lutris_game(
         title: item.name.clone(),
         exe_path: item.exe_path.clone(),
         install_dir: item.working_dir.clone(),
-        prefix_path,
+        prefix_path: prefix_path.clone(),
         steam_app_id: None,
         cover_path: item.cover_path.clone(),
         hero_path: item.hero_path.clone(),
@@ -662,6 +662,16 @@ pub fn convert_lutris_game(
         ld_library_path: item.ld_library_path.clone(),
         lutris_slug: Some(item.slug.clone()),
         linuwux_config: Default::default(),
+        install_origin: crate::models::InstallOrigin::Imported,
+        created_prefix_path: if prefix_mode == PrefixImportMode::CloneReflink
+            && item.platform == GamePlatform::WindowsProton
+        {
+            Some(prefix_path)
+        } else {
+            None
+        },
+        created_shortcut_path: None,
+        staging_path: None,
     })
 }
 

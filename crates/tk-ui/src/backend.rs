@@ -6,9 +6,10 @@ use sysinfo::System;
 #[cfg(target_os = "linux")]
 use tk_core::DependencyKind;
 use tk_core::classifier::evaluate_system_ram_cap;
+use tk_core::cleanup::safe_delete_managed_dir;
 use tk_core::defender_scope::validate_defender_exclusion_path;
 use tk_core::detect::detect_primary_executable;
-use tk_core::hash::verify_fitgirl_md5_manifest;
+use tk_core::hash::{parse_fitgirl_md5_file, verify_fitgirl_md5_manifest, verify_single_file_md5};
 #[cfg(target_os = "linux")]
 use tk_core::linuwux::detect_and_patch_linuwux;
 #[cfg(target_os = "linux")]
@@ -19,10 +20,12 @@ use tk_core::lutris::{
 use tk_core::paths::scoped_remove_dir_all;
 use tk_core::pe::find_primary_game_exe;
 use tk_core::steam::{find_lutris_coverart_replacement, is_landscape_image, resolve_steam_art};
+#[cfg(target_os = "windows")]
+use tk_core::win_import::{WindowsDiscoveredGame, discover_windows_installed_games};
 use tk_core::{
     AppPaths, Database, DefenderExclusionRecord, DriveSpaceInfo, Fsr4Mode, GameEntry, GamePlatform,
-    GameSnapshot, InstallJob, InstallStage, LinuwuxConfig, PrefixDependency, RunnerEntry,
-    RunnerKind, Settings,
+    GameSnapshot, InstallJob, InstallOrigin, InstallStage, LinuwuxConfig, PrefixDependency,
+    RunnerEntry, RunnerKind, Settings,
 };
 use tk_platform::defender::{
     DefenderComputerStatus, DefenderManager, DefenderStatus, QuarantineAlert,
@@ -138,6 +141,16 @@ pub enum BackendCommand {
     #[cfg(target_os = "windows")]
     RunRedistributables {
         game_id: String,
+    },
+    QuickDeleteGame {
+        game_id: String,
+        delete_disk_files: bool,
+    },
+    #[cfg(target_os = "windows")]
+    DiscoverWindowsGames,
+    #[cfg(target_os = "windows")]
+    ImportWindowsGames {
+        items: Vec<WindowsDiscoveredGame>,
     },
     CreateSnapshot {
         game_id: String,
@@ -255,6 +268,8 @@ pub enum UiEvent {
     Toast(String),
     #[cfg(target_os = "linux")]
     LutrisDiscovered(LutrisDiscoveryReport),
+    #[cfg(target_os = "windows")]
+    WindowsGamesDiscovered(Vec<WindowsDiscoveredGame>),
     DefenderStateLoaded {
         status: DefenderComputerStatus,
         exclusions: Vec<DefenderExclusionRecord>,
@@ -486,6 +501,31 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
 
                 let job_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>> =
                     Arc::new(Mutex::new(HashMap::new()));
+                let active_torrents: Arc<Mutex<HashMap<String, usize>>> =
+                    Arc::new(Mutex::new(HashMap::new()));
+                let active_child_pids: Arc<Mutex<HashMap<String, u32>>> =
+                    Arc::new(Mutex::new(HashMap::new()));
+
+                #[cfg(target_os = "windows")]
+                if settings.prompt_windows_import {
+                    let existing = {
+                        let g = db.lock().await;
+                        g.list_games().unwrap_or_default()
+                    };
+                    let tx_w = event_tx.clone();
+                    let ctx_w = ctx.clone();
+                    tokio::spawn(async move {
+                        let found = tokio::task::spawn_blocking(move || {
+                            discover_windows_installed_games(&existing)
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if !found.is_empty() {
+                            let _ = tx_w.send(UiEvent::WindowsGamesDiscovered(found)).await;
+                            ctx_w.request_repaint();
+                        }
+                    });
+                }
 
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
@@ -532,6 +572,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             }
                             let now = unix_now();
                             let job_id = format!("job-{now}");
+                            let created_install_dir = !install_dir.exists();
                             let ram_decision = evaluate_system_ram_cap(tk_core::RamCapMode::Auto);
                             let job = InstallJob {
                                 job_id: job_id.clone(),
@@ -549,6 +590,13 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 error_message: None,
                                 created_at: now,
                                 updated_at: now,
+                                created_prefix_path: None,
+                                created_install_dir,
+                                downloaded_bytes: 0,
+                                total_bytes: 0,
+                                download_mbps: 0.0,
+                                verified_archives: 0,
+                                total_archives: 0,
                             };
                             {
                                 let g = db.lock().await;
@@ -570,6 +618,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             let te = torrent_engine.clone();
                             let client = http_client.clone();
                             let p = paths.clone();
+                            let at = Arc::clone(&active_torrents);
+                            let ap = Arc::clone(&active_child_pids);
                             tokio::spawn(async move {
                                 run_install_pipeline(
                                     job,
@@ -580,6 +630,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     client,
                                     p,
                                     cancel_flag,
+                                    at,
+                                    ap,
                                 )
                                 .await;
                             });
@@ -665,7 +717,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             title: final_title,
                                             exe_path,
                                             install_dir: folder,
-                                            prefix_path: prefix_dir,
+                                            prefix_path: prefix_dir.clone(),
                                             steam_app_id,
                                             cover_path: steam_art
                                                 .as_ref()
@@ -698,6 +750,17 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             ld_library_path: None,
                                             lutris_slug: None,
                                             linuwux_config,
+                                            install_origin: InstallOrigin::Imported,
+                                            created_prefix_path: if prefix_dir
+                                                .as_os_str()
+                                                .is_empty()
+                                            {
+                                                None
+                                            } else {
+                                                Some(prefix_dir.clone())
+                                            },
+                                            created_shortcut_path: None,
+                                            staging_path: None,
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -764,22 +827,173 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             if let Some(flag) = job_flags.lock().await.get(&job_id) {
                                 flag.store(true, std::sync::atomic::Ordering::Relaxed);
                             }
+                            if let Some(pid) = active_child_pids.lock().await.remove(&job_id) {
+                                kill_process_tree(pid);
+                            }
+                            if let Some(tid) = active_torrents.lock().await.remove(&job_id)
+                                && let Some(ref engine) = torrent_engine
+                            {
+                                let _ = engine.delete_torrent(tid, true).await;
+                            }
                             let g = db.lock().await;
-                            if let Some(mut job) = g
+                            let job_opt = g
                                 .list_jobs()
                                 .unwrap_or_default()
                                 .into_iter()
-                                .find(|j| j.job_id == job_id)
-                            {
-                                job.stage = InstallStage::Cancelled;
-                                job.status_text = "Cancelled".to_string();
-                                job.updated_at = unix_now();
-                                let _ = g.upsert_job(&job);
+                                .find(|j| j.job_id == job_id);
+                            if let Some(job) = job_opt {
+                                let roots = paths.managed_cleanup_roots();
+                                let _ = safe_delete_managed_dir(&job.staging_dir, &roots);
+                                if job.created_install_dir {
+                                    let _ = safe_delete_managed_dir(&job.install_dir, &roots);
+                                }
+                                if let Some(ref pfx) = job.created_prefix_path {
+                                    let _ = safe_delete_managed_dir(pfx, &roots);
+                                }
+                                let _ = g.remove_defender_exclusions_by_owner(&job_id);
+                                let _ = g.delete_job(&job_id);
                                 let _ = event_tx
                                     .send(UiEvent::JobsUpdated(g.list_jobs().unwrap_or_default()))
                                     .await;
+                                let _ = event_tx
+                                    .send(UiEvent::Toast(
+                                        "Install cancelled and cleaned up".to_string(),
+                                    ))
+                                    .await;
                                 ctx.request_repaint();
                             }
+                        }
+                        BackendCommand::QuickDeleteGame {
+                            game_id,
+                            delete_disk_files,
+                        } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let p = paths.clone();
+                            tokio::spawn(async move {
+                                quick_delete_game(
+                                    &game_id,
+                                    delete_disk_files,
+                                    &db_c,
+                                    &p,
+                                    &tx,
+                                    &ctx_c,
+                                )
+                                .await;
+                            });
+                        }
+                        #[cfg(target_os = "windows")]
+                        BackendCommand::DiscoverWindowsGames => {
+                            let existing = {
+                                let g = db.lock().await;
+                                g.list_games().unwrap_or_default()
+                            };
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            tokio::spawn(async move {
+                                let found = tokio::task::spawn_blocking(move || {
+                                    discover_windows_installed_games(&existing)
+                                })
+                                .await
+                                .unwrap_or_default();
+                                let _ = tx.send(UiEvent::WindowsGamesDiscovered(found)).await;
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        #[cfg(target_os = "windows")]
+                        BackendCommand::ImportWindowsGames { items } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let http_c = http_client.clone();
+                            let art_dir = paths.art_dir.clone();
+                            tokio::spawn(async move {
+                                let mut imported = Vec::new();
+                                {
+                                    let g = db_c.lock().await;
+                                    for (idx, item) in items.into_iter().enumerate() {
+                                        let game_id = format!("win-{}-{idx}", unix_now());
+                                        let entry = GameEntry {
+                                            game_id,
+                                            title: item.title,
+                                            exe_path: item.exe_path,
+                                            install_dir: item.install_dir,
+                                            prefix_path: PathBuf::new(),
+                                            steam_app_id: None,
+                                            cover_path: None,
+                                            hero_path: None,
+                                            runner_id: "Native".to_string(),
+                                            fsr4_mode: Fsr4Mode::Off,
+                                            fsr4_indicator: false,
+                                            mlfg_upgrade: false,
+                                            gamescope_enabled: false,
+                                            gamescope_args: String::new(),
+                                            mangohud_enabled: false,
+                                            mangohud_config: String::new(),
+                                            playtime_seconds: 0,
+                                            last_played_at: None,
+                                            file_version: None,
+                                            is_running: false,
+                                            platform: GamePlatform::WindowsProton,
+                                            launch_args: item.launch_args,
+                                            env_vars: Vec::new(),
+                                            gamemode_enabled: false,
+                                            ld_preload: None,
+                                            ld_library_path: None,
+                                            lutris_slug: None,
+                                            linuwux_config: LinuwuxConfig::default(),
+                                            install_origin: InstallOrigin::Imported,
+                                            created_prefix_path: None,
+                                            created_shortcut_path: item.shortcut_path,
+                                            staging_path: None,
+                                        };
+                                        if g.upsert_game(&entry).is_ok() {
+                                            imported.push(entry);
+                                        }
+                                    }
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    let _ = tx
+                                        .send(UiEvent::Toast(format!(
+                                            "Imported {} installed game(s)",
+                                            imported.len()
+                                        )))
+                                        .await;
+                                    ctx_c.request_repaint();
+                                }
+
+                                let mut updated_art = false;
+                                for mut entry in imported {
+                                    if let Ok(Some(art)) =
+                                        resolve_steam_art(&http_c, &entry.title, &art_dir).await
+                                    {
+                                        entry.steam_app_id = Some(art.app_id);
+                                        if art.cover_path.exists() {
+                                            entry.cover_path = Some(art.cover_path);
+                                        }
+                                        if art.hero_path.exists() {
+                                            entry.hero_path = Some(art.hero_path);
+                                        }
+                                        let g = db_c.lock().await;
+                                        if g.upsert_game(&entry).is_ok() {
+                                            updated_art = true;
+                                        }
+                                    }
+                                }
+                                if updated_art {
+                                    let g = db_c.lock().await;
+                                    let _ = tx
+                                        .send(UiEvent::GamesUpdated(
+                                            g.list_games().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                    ctx_c.request_repaint();
+                                }
+                            });
                         }
                         BackendCommand::ToggleJobSeed { job_id, seed } => {
                             let g = db.lock().await;
@@ -1767,6 +1981,8 @@ async fn run_install_pipeline(
     http_client: reqwest::Client,
     paths: AppPaths,
     cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    active_torrents: Arc<Mutex<HashMap<String, usize>>>,
+    active_child_pids: Arc<Mutex<HashMap<String, u32>>>,
 ) {
     let update_job = |job: &InstallJob,
                       db: &Arc<Mutex<Database>>,
@@ -1802,7 +2018,49 @@ async fn run_install_pipeline(
         })
     };
 
-    if let Some(engine) = torrent_engine {
+    let game_id = format!("game-{}", unix_now());
+    let _ = std::fs::create_dir_all(&job.install_dir);
+
+    // Overlapped prep during download: CoW prefix cloning (Linux) + Steam 600x900 art lookup
+    let prep_prefix_fut = {
+        let base = paths.base_template_dir.clone();
+        let pfx = paths.prefixes_dir.join(&game_id);
+        async move {
+            #[cfg(target_os = "linux")]
+            {
+                let pfx_c = pfx.clone();
+                let res = tokio::task::spawn_blocking(move || prepare_prefix(&base, &pfx_c)).await;
+                match res {
+                    Ok(Ok(_)) => Ok(pfx),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (base, pfx);
+                Ok::<PathBuf, String>(PathBuf::new())
+            }
+        }
+    };
+    let art_fut = {
+        let client_c = http_client.clone();
+        let title_c = job.title.clone();
+        let art_dir_c = paths.art_dir.clone();
+        async move {
+            resolve_steam_art(&client_c, &title_c, &art_dir_c)
+                .await
+                .ok()
+                .flatten()
+        }
+    };
+
+    let mut prep_prefix_handle = tokio::spawn(prep_prefix_fut);
+    let mut art_handle = tokio::spawn(art_fut);
+    let mut verified_rel_paths: HashSet<String> = HashSet::new();
+    let mut incremental_md5_failed: Option<String> = None;
+
+    if let Some(ref engine) = torrent_engine {
         match engine
             .start_selective_download(
                 &job.source_uri,
@@ -1813,33 +2071,116 @@ async fn run_install_pipeline(
             )
             .await
         {
-            Ok(handle) => loop {
-                if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = engine.pause(&handle).await;
-                    return;
-                }
-                let tel = TorrentEngine::read_telemetry(&handle);
-                job.progress = tel.progress * 0.65;
-                job.status_text = format!(
-                    "Downloading ({:.1}%) · {:.1} MB/s",
-                    tel.progress * 100.0,
-                    tel.download_mbps
-                );
-                job.updated_at = unix_now();
-                update_job(&job, &db, &tx, &ctx).await;
+            Ok(handle) => {
+                active_torrents
+                    .lock()
+                    .await
+                    .insert(job.job_id.clone(), handle.id());
 
-                if let Some(action) = post_download_action(
-                    tel.finished,
-                    settings.seed_after_install,
-                    job.seed_override,
-                ) {
-                    if action == PostDownloadAction::StopAtComplete {
+                let mut manifest_entries: Option<Vec<(String, String)>> = None;
+                let mut md5_tasks: Vec<tokio::task::JoinHandle<Result<(String, bool), String>>> =
+                    Vec::new();
+
+                loop {
+                    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                         let _ = engine.pause(&handle).await;
+                        active_torrents.lock().await.remove(&job.job_id);
+                        return;
                     }
-                    break;
+                    let tel = TorrentEngine::read_telemetry(&handle);
+                    job.progress = tel.progress * 0.65;
+                    job.downloaded_bytes = tel.downloaded_bytes;
+                    job.total_bytes = tel.total_bytes;
+                    job.download_mbps = tel.download_mbps;
+                    job.status_text = format!(
+                        "Downloading ({:.1}%) · {:.1} MB/s",
+                        tel.progress * 100.0,
+                        tel.download_mbps
+                    );
+
+                    // Incremental per-file MD5 check as individual files hit 100%
+                    let md5_rel = "MD5/fitgirl-bins.md5";
+                    if manifest_entries.is_none()
+                        && job.staging_dir.join(md5_rel).exists()
+                        && let Ok(entries) = parse_fitgirl_md5_file(&job.staging_dir, md5_rel)
+                    {
+                        job.total_archives = entries.len();
+                        manifest_entries = Some(entries);
+                    }
+                    if let Some(ref entries) = manifest_entries {
+                        let _fp = TorrentEngine::read_file_progress(&handle);
+                        for (expected_hex, rel) in entries {
+                            if verified_rel_paths.contains(rel) {
+                                continue;
+                            }
+                            let full_p = job.staging_dir.join(rel);
+                            if full_p.exists() && tel.finished {
+                                verified_rel_paths.insert(rel.clone());
+                                let base_c = job.staging_dir.clone();
+                                let rel_c = rel.clone();
+                                let hex_c = expected_hex.clone();
+                                md5_tasks.push(tokio::task::spawn_blocking(move || {
+                                    verify_single_file_md5(&base_c, &rel_c, &hex_c)
+                                        .map(|ok| (rel_c, ok))
+                                        .map_err(|e| e.to_string())
+                                }));
+                            }
+                        }
+                    }
+
+                    // Drain completed incremental MD5 tasks
+                    let mut remaining = Vec::new();
+                    for t in md5_tasks {
+                        if t.is_finished() {
+                            if let Ok(Ok((rel, ok))) = t.await {
+                                if ok {
+                                    job.verified_archives += 1;
+                                } else {
+                                    incremental_md5_failed = Some(rel);
+                                }
+                            }
+                        } else {
+                            remaining.push(t);
+                        }
+                    }
+                    md5_tasks = remaining;
+
+                    if let Some(ref bad) = incremental_md5_failed {
+                        job.stage = InstallStage::Failed;
+                        job.error_message = Some(bad.clone());
+                        job.status_text = format!("MD5 mismatch: {bad}");
+                        update_job(&job, &db, &tx, &ctx).await;
+                        active_torrents.lock().await.remove(&job.job_id);
+                        return;
+                    }
+
+                    job.updated_at = unix_now();
+                    update_job(&job, &db, &tx, &ctx).await;
+
+                    if let Some(action) = post_download_action(
+                        tel.finished,
+                        settings.seed_after_install,
+                        job.seed_override,
+                    ) {
+                        if action == PostDownloadAction::StopAtComplete {
+                            let _ = engine.pause(&handle).await;
+                        }
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            },
+
+                for t in md5_tasks {
+                    if let Ok(Ok((rel, ok))) = t.await {
+                        if ok {
+                            job.verified_archives += 1;
+                        } else {
+                            incremental_md5_failed = Some(rel);
+                        }
+                    }
+                }
+                active_torrents.lock().await.remove(&job.job_id);
+            }
             Err(e) => {
                 job.stage = InstallStage::Failed;
                 job.error_message = Some(e.to_string());
@@ -1850,6 +2191,14 @@ async fn run_install_pipeline(
         }
     }
 
+    if let Some(bad) = incremental_md5_failed {
+        job.stage = InstallStage::Failed;
+        job.error_message = Some(bad.clone());
+        job.status_text = format!("MD5 mismatch: {bad}");
+        update_job(&job, &db, &tx, &ctx).await;
+        return;
+    }
+
     job.stage = InstallStage::VerifyingBins;
     job.progress = 0.70;
     job.status_text = "Verifying MD5/fitgirl-bins.md5".to_string();
@@ -1857,9 +2206,12 @@ async fn run_install_pipeline(
     update_job(&job, &db, &tx, &ctx).await;
 
     let md5_rel = "MD5/fitgirl-bins.md5";
-    if job.staging_dir.join(md5_rel).exists() {
+    if job.staging_dir.join(md5_rel).exists() && verified_rel_paths.is_empty() {
         match verify_fitgirl_md5_manifest(&job.staging_dir, md5_rel) {
-            Ok(report) if report.failed_files.is_empty() => {}
+            Ok(report) if report.failed_files.is_empty() => {
+                job.verified_archives = report.verified_files;
+                job.total_archives = report.total_entries;
+            }
             Ok(report) => {
                 job.stage = InstallStage::Failed;
                 job.error_message = Some(report.failed_files.join(", "));
@@ -1877,7 +2229,6 @@ async fn run_install_pipeline(
         }
     }
 
-    let game_id = format!("game-{}", unix_now());
     #[cfg(target_os = "linux")]
     let prefix_dir = {
         job.stage = InstallStage::PreparingPrefix;
@@ -1886,18 +2237,33 @@ async fn run_install_pipeline(
         job.updated_at = unix_now();
         update_job(&job, &db, &tx, &ctx).await;
 
-        let dir = paths.prefixes_dir.join(&game_id);
-        if let Err(e) = prepare_prefix(&paths.base_template_dir, &dir) {
-            job.stage = InstallStage::Failed;
-            job.error_message = Some(e.to_string());
-            job.status_text = format!("Prefix preparation failed: {e}");
-            update_job(&job, &db, &tx, &ctx).await;
-            return;
+        match (&mut prep_prefix_handle).await {
+            Ok(Ok(dir)) => {
+                job.created_prefix_path = Some(dir.clone());
+                dir
+            }
+            Ok(Err(msg)) => {
+                job.stage = InstallStage::Failed;
+                job.error_message = Some(msg.clone());
+                job.status_text = format!("Prefix preparation failed: {msg}");
+                update_job(&job, &db, &tx, &ctx).await;
+                return;
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                job.stage = InstallStage::Failed;
+                job.error_message = Some(msg.clone());
+                job.status_text = format!("Prefix preparation failed: {msg}");
+                update_job(&job, &db, &tx, &ctx).await;
+                return;
+            }
         }
-        dir
     };
     #[cfg(not(target_os = "linux"))]
-    let prefix_dir = PathBuf::new();
+    let prefix_dir = {
+        let _ = (&mut prep_prefix_handle).await;
+        PathBuf::new()
+    };
 
     job.stage = InstallStage::UnpackingRepack;
     job.progress = 0.85;
@@ -2025,10 +2391,8 @@ async fn run_install_pipeline(
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
-    let steam_art = resolve_steam_art(&http_client, &job.title, &paths.art_dir)
-        .await
-        .ok()
-        .flatten();
+    let steam_art = (&mut art_handle).await.ok().flatten();
+    let _ = &active_child_pids;
 
     #[cfg(target_os = "linux")]
     let cachy_runner_id = {
@@ -2065,7 +2429,7 @@ async fn run_install_pipeline(
         title: final_title,
         exe_path,
         install_dir: job.install_dir.clone(),
-        prefix_path: prefix_dir,
+        prefix_path: prefix_dir.clone(),
         steam_app_id,
         cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
         hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
@@ -2093,6 +2457,18 @@ async fn run_install_pipeline(
         ld_library_path: None,
         lutris_slug: None,
         linuwux_config,
+        install_origin: InstallOrigin::Managed,
+        created_prefix_path: if prefix_dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(prefix_dir.clone())
+        },
+        created_shortcut_path: None,
+        staging_path: if seed_allowed {
+            Some(job.staging_dir.clone())
+        } else {
+            None
+        },
     };
 
     {
@@ -2108,6 +2484,97 @@ async fn run_install_pipeline(
     job.status_text = "Installed".to_string();
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
+}
+
+fn kill_process_tree(pid: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+}
+
+async fn quick_delete_game(
+    game_id: &str,
+    delete_disk_files: bool,
+    db: &Arc<Mutex<Database>>,
+    paths: &AppPaths,
+    tx: &mpsc::Sender<UiEvent>,
+    ctx: &egui::Context,
+) {
+    let game_opt = {
+        let g = db.lock().await;
+        g.list_games()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|x| x.game_id == game_id)
+    };
+    let Some(game) = game_opt else {
+        return;
+    };
+
+    // 1. Stop game if currently running
+    if let Ok(mut sys) = System::new() {
+        sys.refresh_all();
+        for (pid, proc_) in sys.processes() {
+            if let Some(exe) = proc_.exe()
+                && (exe == game.exe_path || exe.starts_with(&game.install_dir))
+            {
+                kill_process_tree(pid.as_u32());
+            }
+        }
+    }
+
+    let roots = paths.managed_cleanup_roots();
+
+    // 2. Delete install_dir for Managed or explicitly requested Imported games
+    if game.install_origin == InstallOrigin::Managed || delete_disk_files {
+        let _ = safe_delete_managed_dir(&game.install_dir, &roots);
+    }
+
+    // 3. Delete leftover staging, snapshots, art, and shortcut
+    if let Some(ref st) = game.staging_path {
+        let _ = safe_delete_managed_dir(st, &roots);
+    }
+    let snap_dir = paths.builds_dir.join(&game.game_id);
+    let _ = safe_delete_managed_dir(&snap_dir, &roots);
+    if let Some(ref sc) = game.created_shortcut_path
+        && sc.exists()
+    {
+        let _ = std::fs::remove_file(sc);
+    }
+
+    // 4. Delete Telekinesis-owned prefix on Linux
+    #[cfg(target_os = "linux")]
+    if let Some(ref pfx) = game.created_prefix_path {
+        let _ = safe_delete_managed_dir(pfx, &roots);
+    }
+
+    // 5. Remove Windows Defender exclusion if tracked
+    #[cfg(target_os = "windows")]
+    {
+        let _ = set_defender_exclusion(&game.install_dir, false);
+        let g = db.lock().await;
+        let _ = g.remove_defender_exclusion_by_path(&game.install_dir);
+    }
+
+    // 6. Delete SQLite rows and refresh library
+    let g = db.lock().await;
+    let _ = g.delete_game(&game.game_id);
+    let _ = tx
+        .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+        .await;
+    let _ = tx
+        .send(UiEvent::Toast(format!("Removed {}", game.title)))
+        .await;
+    ctx.request_repaint();
 }
 
 fn unix_now() -> i64 {
