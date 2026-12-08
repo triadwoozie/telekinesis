@@ -3,6 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../icons/appicon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("../../icons/appicon.ico");
+        res.compile()
+            .expect("failed to compile Windows installer icon resource");
+    }
+
     println!("cargo:rerun-if-env-changed=TELEKINESIS_PAYLOAD_ZIP");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
     let dest_payload = out_dir.join("payload.zip");

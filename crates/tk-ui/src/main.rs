@@ -49,6 +49,7 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([880.0, 580.0])
         .with_decorations(false)
         .with_transparent(true)
+        .with_app_id("io.github.triadwoozie.telekinesis")
         .with_title("Telekinesis");
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

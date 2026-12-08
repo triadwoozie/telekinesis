@@ -863,7 +863,7 @@ fn configure_system_integration(target_dir: &Path, installed_exe: &Path) -> Resu
                  Comment=Game Launcher and Repack Installer\n\
                  Exec={} %F\n\
                  Icon=io.github.triadwoozie.telekinesis\n\
-                 StartupWMClass=telekinesis\n\
+                 StartupWMClass=io.github.triadwoozie.telekinesis\n\
                  Terminal=false\n\
                  Categories=Game;\n",
                 installed_exe.display()
@@ -960,6 +960,7 @@ fn main() -> eframe::Result<()> {
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true)
+        .with_app_id("io.github.triadwoozie.telekinesis")
         .with_title("Telekinesis Setup");
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

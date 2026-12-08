@@ -50,13 +50,14 @@ jobs:
           curl -fsSL -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool.AppImage
           install -D -m 0755 target/release/telekinesis dist/Telekinesis.AppDir/usr/bin/telekinesis
-          cp appicon.png dist/Telekinesis.AppDir/telekinesis.png
-          cat > dist/Telekinesis.AppDir/telekinesis.desktop << 'EOF'
+          cp appicon.png dist/Telekinesis.AppDir/io.github.triadwoozie.telekinesis.png
+          cat > dist/Telekinesis.AppDir/io.github.triadwoozie.telekinesis.desktop << 'EOF'
           [Desktop Entry]
           Type=Application
           Name=Telekinesis
           Exec=telekinesis
-          Icon=telekinesis
+          Icon=io.github.triadwoozie.telekinesis
+          StartupWMClass=io.github.triadwoozie.telekinesis
           Categories=Game;
           EOF
           cat > dist/Telekinesis.AppDir/AppRun << 'EOF'
