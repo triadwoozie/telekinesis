@@ -539,7 +539,12 @@ impl TelekinesisApp {
 
         egui::Panel::top("tk_top_chrome")
             .exact_size(60.0)
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 0)))
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 18,
+                right: 24,
+                top: 0,
+                bottom: 0,
+            }))
             .show_inside(root_ui, |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 let header_rect = ui.max_rect();
@@ -550,7 +555,7 @@ impl TelekinesisApp {
                     vec2(tabs_total_w, 48.0),
                 );
 
-                // Left Header (header_rect.min.x): Telekinesis (16px SemiBold) + 8px gap + v0.1.0 (11.5px #7e808a)
+                // Left Header: icons/iconinsidetheapp.svg (target_h = 28px, max_w = 180px)
                 let left_rect = Rect::from_min_max(
                     pos2(header_rect.min.x, mid_y - 24.0),
                     pos2(
@@ -561,14 +566,7 @@ impl TelekinesisApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(
-                            RichText::new("Telekinesis")
-                                .size(16.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("v0.1.0").size(11.5).color(theme::TEXT_FAINT));
+                        widgets::spoon_anim::render_header_logo(ui, left_rect.width().min(180.0));
 
                         let drag_w = ui.available_width().max(0.0);
                         if drag_w > 4.0 {
@@ -869,8 +867,8 @@ impl TelekinesisApp {
                 let (sub_outer, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 49.0), Sense::hover());
                 let sub_rect = Rect::from_min_max(
-                    pos2(sub_outer.min.x + 24.0, sub_outer.min.y),
-                    pos2(sub_outer.max.x - 24.0, sub_outer.min.y + 48.0),
+                    pos2(sub_outer.min.x + 18.0, sub_outer.min.y),
+                    pos2(sub_outer.max.x - 18.0, sub_outer.min.y + 48.0),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(sub_rect), |ui| {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -937,8 +935,8 @@ impl TelekinesisApp {
                 });
                 ui.painter().line_segment(
                     [
-                        pos2(sub_outer.min.x + 24.0, sub_rect.max.y),
-                        pos2(sub_outer.max.x - 24.0, sub_rect.max.y),
+                        pos2(sub_outer.min.x + 18.0, sub_rect.max.y),
+                        pos2(sub_outer.max.x - 18.0, sub_rect.max.y),
                     ],
                     Stroke::new(1.0_f32, theme::BORDER),
                 );
@@ -986,8 +984,8 @@ impl TelekinesisApp {
                         ui.set_clip_rect(viewport_clip);
                         Frame::NONE
                             .inner_margin(Margin {
-                                left: 14,
-                                right: 14,
+                                left: 18,
+                                right: 18,
                                 top: 14,
                                 bottom: 16,
                             })
@@ -1012,18 +1010,10 @@ impl TelekinesisApp {
                                             filtered_games.into_iter().map(|g| (Some(g), None)),
                                         );
 
-                                        let row_w = metrics.cols as f32 * metrics.cover_w
-                                            + (metrics.cols.saturating_sub(1) as f32)
-                                                * metrics.gutter;
-                                        let side_pad = ((avail - row_w) * 0.5).max(0.0);
-
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 0.0;
-                                            ui.add_space(side_pad);
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = metrics.gutter;
-                                                for row in items.chunks(metrics.cols) {
-                                                    ui.horizontal_top(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = metrics.gutter;
+                                            for row in items.chunks(metrics.cols) {
+                                                ui.horizontal_top(|ui| {
                                                     ui.spacing_mut().item_spacing.x = metrics.gutter;
                                                     for (g_opt, j_opt) in row {
                                                         if let Some(g) = g_opt {
@@ -1046,8 +1036,7 @@ impl TelekinesisApp {
                                                         }
                                                     }
                                                 });
-                                                }
-                                            });
+                                            }
                                         });
                                     }
                                     ViewMode::List => {
@@ -2295,7 +2284,7 @@ impl TelekinesisApp {
                                     && widgets::primary_button(
                                         ui,
                                         Some(icons::DOWNLOAD_SIMPLE),
-                                        "Install 10-26",
+                                        "Install",
                                         None,
                                         28.0,
                                     )

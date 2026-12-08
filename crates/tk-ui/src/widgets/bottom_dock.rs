@@ -405,23 +405,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                 // Row 4: Stepped Pipeline Breakdown & Live Metric Footer
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if step.step_index == 3 {
-                        render_spoon_widget(ui, 16.0, job.stage != InstallStage::Paused);
-                    } else {
-                        let (icon_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        let glyph = match step.step_index {
-                            1 => icons::DOWNLOAD_SIMPLE,
-                            2 => icons::SHIELD_CHECK,
-                            _ => icons::GEAR,
-                        };
-                        icons::paint_glyph(
-                            ui.painter(),
-                            icon_r.center(),
-                            glyph,
-                            13.0,
-                            Color32::from_rgb(0xb4, 0xb4, 0xbc),
-                        );
-                    }
+                    render_spoon_widget(ui, 20.0, job.stage != InstallStage::Paused);
 
                     ui.add(
                         Label::new(

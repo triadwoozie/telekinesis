@@ -21,14 +21,17 @@ pub struct PosterGridMetrics {
     pub total_card_h: f32,
 }
 
-/// Computes exact 2:3 vertical poster card dimensions locked strictly to `target_tile_w`
-/// (`130.0..=260.0`, default `165.0`) so toggling the Inspector reflows columns without resizing cards.
+/// Computes exact 2:3 vertical poster card dimensions fitted edge-to-edge inside `avail_width`
+/// around `target_tile_w` (`130.0..=260.0`, default `165.0`).
 pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> PosterGridMetrics {
-    let cover_w = target_tile_w.clamp(130.0, 260.0).round();
+    let target = target_tile_w.clamp(130.0, 260.0);
     let gutter = 12.0;
-    let cols = ((avail_width + gutter) / (cover_w + gutter))
-        .floor()
+    let cols = ((avail_width + gutter) / (target + gutter))
+        .round()
         .max(1.0) as usize;
+    let cover_w = ((avail_width - gutter * (cols.saturating_sub(1)) as f32) / cols as f32)
+        .floor()
+        .max(80.0);
     let cover_h = (cover_w * 1.5).round();
     let footer_h = 0.0;
     PosterGridMetrics {
@@ -375,20 +378,17 @@ mod tests {
     #[test]
     fn poster_grid_metrics_respects_breakpoints_and_2_3_aspect_ratio() {
         let narrow = compute_poster_grid_metrics(900.0, 165.0);
-        assert_eq!(narrow.cover_w, 165.0);
         assert_eq!(narrow.cols, 5);
         assert_eq!(narrow.gutter, 12.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
         assert_eq!(narrow.total_card_h, narrow.cover_h);
 
         let wide = compute_poster_grid_metrics(1200.0, 165.0);
-        assert_eq!(wide.cover_w, 165.0);
-        assert_eq!(wide.cols, 6);
+        assert_eq!(wide.cols, 7);
         assert_eq!(wide.cover_h, (wide.cover_w * 1.5).round());
         assert_eq!(wide.total_card_h, wide.cover_h);
 
         let large_tiles = compute_poster_grid_metrics(1200.0, 260.0);
-        assert_eq!(large_tiles.cover_w, 260.0);
         assert_eq!(large_tiles.cols, 4);
         assert_eq!(large_tiles.footer_h, 0.0);
         assert_eq!(large_tiles.total_card_h, large_tiles.cover_h);

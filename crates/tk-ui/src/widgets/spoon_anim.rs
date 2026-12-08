@@ -1,95 +1,149 @@
-use crate::theme;
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use std::f32::consts::TAU;
-use std::path::Path;
+use eframe::egui::{self, Color32, Rect, Sense, Ui, pos2, vec2};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-static SPRITE_STRIP_CACHE: OnceLock<Option<egui::TextureHandle>> = OnceLock::new();
+const SPOON_FRAME_1: &[u8] = include_bytes!("../../../../icons/1.svg");
+const SPOON_FRAME_2: &[u8] = include_bytes!("../../../../icons/2.svg");
+const SPOON_FRAME_3: &[u8] = include_bytes!("../../../../icons/3.svg");
+const HEADER_LOGO_SVG: &[u8] = include_bytes!("../../../../icons/iconinsidetheapp.svg");
 
-/// Computes the UV slice rect and frame index for a horizontal PNG sprite strip at 24 FPS.
-pub fn sprite_strip_uv(tex_width: f32, tex_height: f32, elapsed_secs: f64) -> (Rect, usize) {
-    let h = tex_height.max(1.0);
-    let frame_count = ((tex_width / h).floor() as usize).max(1);
-    let frame_idx = ((elapsed_secs.max(0.0) * 24.0).floor() as usize) % frame_count;
-    let u0 = frame_idx as f32 / frame_count as f32;
-    let u1 = (frame_idx + 1) as f32 / frame_count as f32;
-    (Rect::from_min_max(pos2(u0, 0.0), pos2(u1, 1.0)), frame_idx)
+#[derive(Clone)]
+struct CachedSvg {
+    tex: egui::TextureHandle,
+    intrinsic_w: f32,
+    intrinsic_h: f32,
 }
 
-fn load_sprite_strip_once(ctx: &egui::Context) -> Option<&'static egui::TextureHandle> {
-    SPRITE_STRIP_CACHE
+static SPOON_FRAMES_CACHE: OnceLock<Option<[CachedSvg; 3]>> = OnceLock::new();
+static HEADER_LOGO_CACHE: OnceLock<Option<CachedSvg>> = OnceLock::new();
+
+/// Computes `(width, height)` scaled to `target_h` while preserving intrinsic SVG aspect ratio
+/// and clamping width to `max_w`.
+pub fn fit_svg_aspect(intrinsic_w: f32, intrinsic_h: f32, target_h: f32, max_w: f32) -> (f32, f32) {
+    let aspect = (intrinsic_w.max(1.0) / intrinsic_h.max(1.0)).max(0.01);
+    let w = (target_h * aspect).round().min(max_w.max(1.0));
+    let h = (w / aspect).round().min(target_h);
+    (w, h)
+}
+
+/// Fits an intrinsic SVG `(intrinsic_w, intrinsic_h)` proportionally inside a `box_size x box_size`
+/// square without stretching or clipping.
+pub fn fit_svg_in_square(intrinsic_w: f32, intrinsic_h: f32, box_size: f32) -> (f32, f32) {
+    let w = intrinsic_w.max(1.0);
+    let h = intrinsic_h.max(1.0);
+    let scale = (box_size / w).min(box_size / h);
+    ((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// Ping-pong sequence `[0, 1, 2, 1]` at `240 ms` per frame (~4.15 FPS).
+pub fn ping_pong_frame_index(elapsed_secs: f64) -> usize {
+    const SEQ: [usize; 4] = [0, 1, 2, 1];
+    let step = ((elapsed_secs.max(0.0) / 0.24).floor() as usize) % SEQ.len();
+    SEQ[step]
+}
+
+fn rasterize_svg_2x(
+    ctx: &egui::Context,
+    name: &str,
+    svg_bytes: &[u8],
+    target_h_2x: u32,
+) -> Option<CachedSvg> {
+    let tree = resvg::usvg::Tree::from_data(svg_bytes, &resvg::usvg::Options::default()).ok()?;
+    let sz = tree.size();
+    let intrinsic_w = sz.width().max(1.0);
+    let intrinsic_h = sz.height().max(1.0);
+
+    let px_h = target_h_2x.max(2);
+    let px_w = ((px_h as f32 * (intrinsic_w / intrinsic_h)).round() as u32).max(2);
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(px_w, px_h)?;
+    let sx = px_w as f32 / intrinsic_w;
+    let sy = px_h as f32 / intrinsic_h;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+
+    let color_img =
+        egui::ColorImage::from_rgba_premultiplied([px_w as usize, px_h as usize], pixmap.data());
+    let tex = ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR);
+    Some(CachedSvg {
+        tex,
+        intrinsic_w,
+        intrinsic_h,
+    })
+}
+
+fn load_spoon_frames_once(ctx: &egui::Context) -> Option<&'static [CachedSvg; 3]> {
+    SPOON_FRAMES_CACHE
         .get_or_init(|| {
-            let path = Path::new("assets/spoon_bend_strip.png");
-            let bytes = std::fs::read(path).ok()?;
-            let img = image::load_from_memory(&bytes).ok()?;
-            let rgba = img.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-            Some(ctx.load_texture("spoon_bend_strip", color_img, egui::TextureOptions::LINEAR))
+            let f1 = rasterize_svg_2x(ctx, "spoon_svg_1", SPOON_FRAME_1, 88)?;
+            let f2 = rasterize_svg_2x(ctx, "spoon_svg_2", SPOON_FRAME_2, 88)?;
+            let f3 = rasterize_svg_2x(ctx, "spoon_svg_3", SPOON_FRAME_3, 88)?;
+            Some([f1, f2, f3])
         })
         .as_ref()
 }
 
-/// Renders the stubbed spoon-bending progress widget (`44x44px` standard or `28x28px` / `16x16px`
-/// compact variants). Automatically requests ~24 FPS repaints only while rendered.
+fn load_header_logo_once(ctx: &egui::Context) -> Option<&'static CachedSvg> {
+    HEADER_LOGO_CACHE
+        .get_or_init(|| rasterize_svg_2x(ctx, "tk_header_logo_svg", HEADER_LOGO_SVG, 56))
+        .as_ref()
+}
+
+/// Renders `icons/iconinsidetheapp.svg` proportionally in the top-left header (`target_h = 28.0` px,
+/// `max_width = 180.0` px).
+pub fn render_header_logo(ui: &mut Ui, max_width: f32) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let (w, h) = if let Some(logo) = load_header_logo_once(&ctx) {
+        fit_svg_aspect(
+            logo.intrinsic_w,
+            logo.intrinsic_h,
+            28.0,
+            max_width.min(180.0),
+        )
+    } else {
+        (50.0_f32.min(max_width), 28.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    if let Some(logo) = load_header_logo_once(&ctx) {
+        ui.painter().image(
+            logo.tex.id(),
+            rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    resp
+}
+
+/// Renders the 3-frame ping-pong spoon-bending SVG animation (`1.svg -> 2.svg -> 3.svg -> 2.svg` at
+/// 240 ms/frame). Requests repaints only while `active` is true.
 pub fn render_spoon_widget(ui: &mut Ui, size_px: f32, active: bool) {
     let ctx = ui.ctx().clone();
     let elapsed = ctx.input(|i| i.time);
     if active {
-        ctx.request_repaint_after(Duration::from_millis(41));
+        ctx.request_repaint_after(Duration::from_millis(120));
     }
 
-    let (rect, _) = ui.allocate_exact_size(vec2(size_px, size_px), egui::Sense::hover());
-    let radius = CornerRadius::same(if size_px >= 36.0 { 10 } else { 6 });
-    let p = ui.painter();
-
-    p.rect_filled(rect, radius, Color32::from_rgb(0x16, 0x17, 0x1a));
-    p.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, theme::BORDER),
-        StrokeKind::Inside,
-    );
-
-    if let Some(tex) = load_sprite_strip_once(&ctx) {
-        let sz = tex.size_vec2();
-        let (uv, _) = sprite_strip_uv(sz.x, sz.y, elapsed);
-        p.image(tex.id(), rect.shrink(2.0), uv, Color32::WHITE);
-        return;
+    let (rect, _) = ui.allocate_exact_size(vec2(size_px, size_px), Sense::hover());
+    if let Some(frames) = load_spoon_frames_once(&ctx) {
+        let idx = if active {
+            ping_pong_frame_index(elapsed)
+        } else {
+            0
+        };
+        let frame = &frames[idx];
+        let (draw_w, draw_h) = fit_svg_in_square(frame.intrinsic_w, frame.intrinsic_h, size_px);
+        let draw_rect = Rect::from_center_size(rect.center(), vec2(draw_w, draw_h));
+        ui.painter().image(
+            frame.tex.id(),
+            draw_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
-
-    // Minimal pulsing #deb032 kinetic arc stub
-    let pulse = if active {
-        0.55 + 0.45 * ((elapsed as f32 * 3.2).sin() * 0.5 + 0.5)
-    } else {
-        0.4
-    };
-    let arc_col = Color32::from_rgba_unmultiplied(
-        theme::ACCENT_TELEMETRY.r(),
-        theme::ACCENT_TELEMETRY.g(),
-        theme::ACCENT_TELEMETRY.b(),
-        (255.0 * pulse).round() as u8,
-    );
-    let r = (size_px * 0.28).max(4.0);
-    let center = rect.center();
-    let start_angle = if active {
-        (elapsed as f32 * 2.8) % TAU
-    } else {
-        0.0
-    };
-    let span = TAU * 0.62;
-    let steps = 14usize;
-    let pts: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let a = start_angle + (i as f32 / steps as f32) * span;
-            pos2(center.x + a.cos() * r, center.y + a.sin() * r)
-        })
-        .collect();
-    p.add(egui::Shape::line(
-        pts,
-        Stroke::new(if size_px >= 36.0 { 2.0_f32 } else { 1.5_f32 }, arc_col),
-    ));
 }
 
 #[cfg(test)]
@@ -97,14 +151,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sprite_strip_uv_calculates_frames_at_24_fps() {
-        let (uv0, idx0) = sprite_strip_uv(264.0, 44.0, 0.0);
-        assert_eq!(idx0, 0);
-        assert!((uv0.min.x - 0.0).abs() < 1e-4);
-        assert!((uv0.max.x - 1.0 / 6.0).abs() < 1e-4);
+    fn svg_intrinsic_aspect_ratio_scales_without_stretching() {
+        let (w, h) = fit_svg_aspect(1920.0, 1080.0, 28.0, 180.0);
+        assert_eq!(w, 50.0);
+        assert_eq!(h, 28.0);
 
-        let (uv1, idx1) = sprite_strip_uv(264.0, 44.0, 1.0 / 24.0 + 0.001);
-        assert_eq!(idx1, 1);
-        assert!((uv1.min.x - 1.0 / 6.0).abs() < 1e-4);
+        let (sq_w, sq_h) = fit_svg_in_square(1920.0, 1080.0, 44.0);
+        assert!((sq_w - 44.0).abs() < 1e-4);
+        assert!((sq_h - 24.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ping_pong_frame_index_follows_0_1_2_1_sequence() {
+        assert_eq!(ping_pong_frame_index(0.00), 0);
+        assert_eq!(ping_pong_frame_index(0.25), 1);
+        assert_eq!(ping_pong_frame_index(0.49), 2);
+        assert_eq!(ping_pong_frame_index(0.73), 1);
+        assert_eq!(ping_pong_frame_index(0.97), 0);
     }
 }

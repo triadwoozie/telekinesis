@@ -186,11 +186,15 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
 
                 if modal.resolving {
                     ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Resolving torrent metadata...")
-                            .size(12.0)
-                            .color(theme::ACCENT_TELEMETRY),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::spoon_anim::render_spoon_widget(ui, 20.0, true);
+                        ui.label(
+                            RichText::new("Resolving torrent metadata...")
+                                .size(12.0)
+                                .color(theme::ACCENT_TELEMETRY),
+                        );
+                    });
                 }
                 if let Some(err) = &modal.error {
                     ui.add_space(6.0);
