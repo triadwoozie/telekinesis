@@ -124,23 +124,58 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
 
                             // Page Header
                             ui.label(
-                                RichText::new("Settings")
+                                RichText::new(app.tr(crate::i18n::TextKey::SettingsTitle))
                                     .size(22.0)
                                     .strong()
                                     .color(theme::TEXT_PRIMARY),
                             );
                             ui.add_space(3.0);
                             ui.label(
-                                RichText::new(
-                                    "For Telekinesis. Defaults apply to new repack installs and prefixes.",
-                                )
-                                .size(12.5)
-                                .color(theme::TEXT_MUTED),
+                                RichText::new(app.tr(crate::i18n::TextKey::SettingsSubtitle))
+                                    .size(12.5)
+                                    .color(theme::TEXT_MUTED),
                             );
                             ui.add_space(18.0);
 
+                            // 0. APP LANGUAGE (separate from repack installer preference)
+                            section_label(ui, app.tr(crate::i18n::TextKey::AppLanguageLabel));
+                            let cur_lang = app.lang();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                egui::ComboBox::from_id_salt("app_ui_language_combo")
+                                    .width(240.0)
+                                    .selected_text(cur_lang.native_name())
+                                    .show_ui(ui, |ui| {
+                                        for &lang in crate::i18n::ALL_LANGS {
+                                            if ui
+                                                .selectable_label(
+                                                    lang == cur_lang,
+                                                    lang.native_name(),
+                                                )
+                                                .clicked()
+                                                && lang != cur_lang
+                                            {
+                                                app.settings.ui_language =
+                                                    lang.code().to_string();
+                                                app.send_cmd(BackendCommand::SaveSettings(
+                                                    app.settings.clone(),
+                                                ));
+                                            }
+                                        }
+                                    });
+                                ui.label(
+                                    RichText::new(app.tr(crate::i18n::TextKey::AppLanguageHint))
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                            });
+                            ui.add_space(18.0);
+
                             // 1. PREFERRED REPACK LANGUAGES
-                            section_label(ui, "PREFERRED REPACK LANGUAGES");
+                            section_label(
+                                ui,
+                                app.tr(crate::i18n::TextKey::PreferredRepackLanguages),
+                            );
                             const LANG_OPTIONS: &[(&str, &str)] = &[
                                 ("English", "english"),
                                 ("Japanese", "japanese"),
@@ -652,7 +687,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 ui.vertical(|ui| {
                                     ui.set_width(half_w);
                                     ui.label(
-                                        RichText::new("INSTALLS FOLDER")
+                                        RichText::new(app.tr(crate::i18n::TextKey::InstallsFolder))
                                             .size(11.0)
                                             .strong()
                                             .color(SECTION_LABEL_COLOR),
@@ -708,10 +743,12 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 ui.vertical(|ui| {
                                     ui.set_width(half_w);
                                     ui.label(
-                                        RichText::new("STAGING DIRECTORY")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(SECTION_LABEL_COLOR),
+                                        RichText::new(
+                                            app.tr(crate::i18n::TextKey::StagingDirectory),
+                                        )
+                                        .size(11.0)
+                                        .strong()
+                                        .color(SECTION_LABEL_COLOR),
                                     );
                                     ui.add_space(3.0);
                                     ui.horizontal(|ui| {
@@ -815,7 +852,7 @@ fn render_app_updates(app: &mut TelekinesisApp, ui: &mut Ui) {
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.label(
-                    RichText::new("Check for Updates on Startup")
+                    RichText::new(app.tr(crate::i18n::TextKey::CheckUpdatesStartup))
                         .size(13.5)
                         .color(Color32::from_rgb(0xd6, 0xd3, 0xcc)),
                 );

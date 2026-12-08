@@ -57,10 +57,16 @@ pub struct Settings {
     pub keep_screen_awake: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_ui_language() -> String {
+    "en".to_string()
 }
 
 fn default_tile_width() -> f32 {
@@ -101,6 +107,7 @@ impl Settings {
             library_tile_width: 165.0,
             keep_screen_awake: true,
             auto_check_updates: true,
+            ui_language: "en".to_string(),
         }
     }
 }

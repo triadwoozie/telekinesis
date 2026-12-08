@@ -3,6 +3,7 @@
 mod app;
 mod art_cache;
 mod backend;
+mod i18n;
 mod icons;
 mod theme;
 mod updates;

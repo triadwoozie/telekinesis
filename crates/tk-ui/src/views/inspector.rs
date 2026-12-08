@@ -178,13 +178,27 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
                 });
             }
         } else if game.is_uninstalled {
-            if widgets::primary_button(ui, None, "Install", Some(play_w), 32.0).clicked() {
+            if widgets::primary_button(
+                ui,
+                None,
+                app.tr(crate::i18n::TextKey::Install),
+                Some(play_w),
+                32.0,
+            )
+            .clicked()
+            {
                 app.send_cmd(BackendCommand::ReinstallGame {
                     game_id: game.game_id.clone(),
                 });
             }
-        } else if widgets::primary_button(ui, Some(icons::PLAY), "Play", Some(play_w), 32.0)
-            .clicked()
+        } else if widgets::primary_button(
+            ui,
+            Some(icons::PLAY),
+            app.tr(crate::i18n::TextKey::Play),
+            Some(play_w),
+            32.0,
+        )
+        .clicked()
         {
             app.send_cmd(BackendCommand::LaunchGame {
                 game_id: game.game_id.clone(),
@@ -214,8 +228,14 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         let has_art = game.cover_path.is_some() || game.banner_path.is_some();
         let reset_w = if has_art { 60.0 + 6.0 } else { 0.0 };
         let half_w = ((ui.available_width() - reset_w - 6.0) * 0.5).max(80.0);
-        if widgets::secondary_button(ui, Some(icons::PACKAGE), "Change Cover", Some(half_w), 26.0)
-            .clicked()
+        if widgets::secondary_button(
+            ui,
+            Some(icons::PACKAGE),
+            app.tr(crate::i18n::TextKey::ChangeCover),
+            Some(half_w),
+            26.0,
+        )
+        .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
@@ -226,7 +246,14 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             }
             app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
         }
-        if widgets::secondary_button(ui, None, "Change Banner", Some(half_w), 26.0).clicked()
+        if widgets::secondary_button(
+            ui,
+            None,
+            app.tr(crate::i18n::TextKey::ChangeBanner),
+            Some(half_w),
+            26.0,
+        )
+        .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
@@ -239,7 +266,16 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             }
             app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
         }
-        if has_art && widgets::secondary_button(ui, None, "Reset", Some(60.0), 26.0).clicked() {
+        if has_art
+            && widgets::secondary_button(
+                ui,
+                None,
+                app.tr(crate::i18n::TextKey::Reset),
+                Some(60.0),
+                26.0,
+            )
+            .clicked()
+        {
             game.cover_path = None;
             game.banner_path = None;
             game.hero_path = None;

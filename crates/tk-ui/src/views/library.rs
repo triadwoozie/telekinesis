@@ -179,7 +179,7 @@ pub fn render_cover_card(
         ui.painter().text(
             pill_rect.center(),
             Align2::CENTER_CENTER,
-            "Uninstalled",
+            app.tr(crate::i18n::TextKey::Uninstalled),
             FontId::proportional(11.0),
             Color32::from_rgb(0x7e, 0x80, 0x8a),
         );

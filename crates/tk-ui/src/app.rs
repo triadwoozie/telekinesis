@@ -276,6 +276,14 @@ impl TelekinesisApp {
         let _ = self.backend.cmd_tx.try_send(cmd);
     }
 
+    pub(crate) fn lang(&self) -> crate::i18n::AppLang {
+        crate::i18n::AppLang::from_code(&self.settings.ui_language)
+    }
+
+    pub(crate) fn tr(&self, key: crate::i18n::TextKey) -> &'static str {
+        crate::i18n::tr(self.lang(), key)
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn open_lutris_import_modal(&mut self) {
         self.lutris_modal = Some(LutrisImportModalState {
@@ -734,10 +742,26 @@ impl TelekinesisApp {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         for (route, glyph, label) in [
-                            (NavRoute::Library, icons::SQUARES_FOUR, "Library"),
-                            (NavRoute::Downloads, icons::DOWNLOAD_SIMPLE, "Downloads"),
-                            (NavRoute::RunnersAndPrefixes, icons::HARD_DRIVES, "Storage"),
-                            (NavRoute::Settings, icons::GEAR, "Settings"),
+                            (
+                                NavRoute::Library,
+                                icons::SQUARES_FOUR,
+                                self.tr(crate::i18n::TextKey::NavLibrary),
+                            ),
+                            (
+                                NavRoute::Downloads,
+                                icons::DOWNLOAD_SIMPLE,
+                                self.tr(crate::i18n::TextKey::NavDownloads),
+                            ),
+                            (
+                                NavRoute::RunnersAndPrefixes,
+                                icons::HARD_DRIVES,
+                                self.tr(crate::i18n::TextKey::NavStorage),
+                            ),
+                            (
+                                NavRoute::Settings,
+                                icons::GEAR,
+                                self.tr(crate::i18n::TextKey::NavSettings),
+                            ),
                         ] {
                             let active = self.nav.current() == route;
                             let resp = widgets::stacked_nav_tab(ui, glyph, label, active);
@@ -794,7 +818,7 @@ impl TelekinesisApp {
                         ui.add_space(12.0);
 
                         let add_galley = ui.painter().layout_no_wrap(
-                            "Add a Game".to_string(),
+                            self.tr(crate::i18n::TextKey::AddAGame).to_string(),
                             egui::FontId::proportional(12.5),
                             Color32::from_rgb(0x14, 0x14, 0x16),
                         );
@@ -1055,8 +1079,14 @@ impl TelekinesisApp {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for (idx, (cat, label)) in [
-                            (LibraryCategory::AllGames, "All Games"),
-                            (LibraryCategory::Favorites, "Favorites"),
+                            (
+                                LibraryCategory::AllGames,
+                                self.tr(crate::i18n::TextKey::AllGames),
+                            ),
+                            (
+                                LibraryCategory::Favorites,
+                                self.tr(crate::i18n::TextKey::Favorites),
+                            ),
                         ]
                         .into_iter()
                         .enumerate()

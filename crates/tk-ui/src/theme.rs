@@ -191,6 +191,31 @@ pub fn install_fonts(ctx: &egui::Context) {
         fam.insert(at, "phosphor".into());
     }
 
+    for path in [
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\YuGothR.ttc",
+        "C:\\Windows\\Fonts\\malgun.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("tk-cjk".into(), FontData::from_owned(bytes).into());
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                fam.push("tk-cjk".into());
+            }
+            if let Some(fam) = fonts
+                .families
+                .get_mut(&FontFamily::Name("tk-semibold".into()))
+            {
+                fam.push("tk-cjk".into());
+            }
+            break;
+        }
+    }
+
     ctx.set_fonts(fonts);
 }
 
