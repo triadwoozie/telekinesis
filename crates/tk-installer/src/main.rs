@@ -283,8 +283,8 @@ impl eframe::App for InstallerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
-        // Top-right circular Close & Minimize buttons
-        let close_pos = pos2(rect.max.x - 26.0, rect.min.y + 21.0);
+        // Top-right circular Close & Minimize buttons (12px inset from top-right)
+        let close_pos = pos2(rect.max.x - 26.0, rect.min.y + 26.0);
         let close_rect = Rect::from_center_size(close_pos, vec2(28.0, 28.0));
         let close_resp = ui.interact(close_rect, ui.id().with("btn_close"), Sense::click());
         ui.painter().circle_filled(
@@ -307,7 +307,7 @@ impl eframe::App for InstallerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        let min_pos = pos2(rect.max.x - 62.0, rect.min.y + 21.0);
+        let min_pos = pos2(rect.max.x - 62.0, rect.min.y + 26.0);
         let min_rect = Rect::from_center_size(min_pos, vec2(28.0, 28.0));
         let min_resp = ui.interact(min_rect, ui.id().with("btn_min"), Sense::click());
         ui.painter().circle_filled(
@@ -330,12 +330,22 @@ impl eframe::App for InstallerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
+        // Smoothly adjust window height when the language dropdown opens
+        let target_h = if self.show_lang_menu && self.state == InstallState::Ready {
+            420.0
+        } else {
+            372.0
+        };
+        let anim_h = ctx.animate_value_with_time(ui.id().with("wizard_h"), target_h, 0.16);
+        if (rect.height() - anim_h).abs() > 0.5 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(500.0, anim_h)));
+        }
+
         // Main centered content
-        let content_rect = Rect::from_min_max(pos2(rect.min.x, titlebar_rect.max.y), rect.max);
+        let content_rect = Rect::from_min_max(rect.min, rect.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
             ui.vertical_centered(|ui| {
-                let top_space = if self.show_lang_menu { 18.0 } else { 42.0 };
-                ui.add_space(top_space);
+                ui.add_space(28.0);
 
                 // Telekinesis Bent Spoon Hero Icon (48px tall, intrinsic aspect ratio)
                 let icon_h = 48.0;
@@ -350,14 +360,14 @@ impl eframe::App for InstallerApp {
                     );
                 }
 
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 ui.label(
                     RichText::new("Install Telekinesis")
                         .size(21.0)
                         .strong()
                         .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
                 );
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new(
                         "Set up Telekinesis game launcher and repack installer on your system.",
@@ -365,12 +375,12 @@ impl eframe::App for InstallerApp {
                     .size(13.0)
                     .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
                 );
-                ui.add_space(24.0);
+                ui.add_space(18.0);
 
                 match &self.state {
                     InstallState::Ready => {
                         let (btn_rect, btn_resp) =
-                            ui.allocate_exact_size(vec2(168.0, 38.0), Sense::click());
+                            ui.allocate_exact_size(vec2(160.0, 36.0), Sense::click());
                         let bg_btn = if btn_resp.is_pointer_button_down_on() {
                             Color32::from_rgb(0xb3, 0x86, 0x00)
                         } else if btn_resp.hovered() {
@@ -477,10 +487,10 @@ impl eframe::App for InstallerApp {
                     }
                 }
 
-                ui.add_space(22.0);
+                ui.add_space(20.0);
                 let options_width = 400.0;
                 ui.allocate_ui_with_layout(
-                    vec2(options_width, 140.0),
+                    vec2(options_width, 130.0),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
                         // Row 1: Language
@@ -550,7 +560,7 @@ impl eframe::App for InstallerApp {
                                 });
                         }
 
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         // Row 2: Location
                         ui.horizontal(|ui| {
                             ui.set_width(options_width);
@@ -606,7 +616,7 @@ impl eframe::App for InstallerApp {
                             );
                         });
 
-                        ui.add_space(10.0);
+                        ui.add_space(14.0);
                         if self.state == InstallState::Ready {
                             ui.horizontal(|ui| {
                                 ui.set_width(options_width);
@@ -618,6 +628,7 @@ impl eframe::App for InstallerApp {
                                 );
                             });
                         }
+                        ui.add_space(24.0);
                     },
                 );
             });
@@ -945,7 +956,7 @@ fn main() -> eframe::Result<()> {
         .map(PathBuf::from);
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([500.0, 500.0])
+        .with_inner_size([500.0, 372.0])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true)

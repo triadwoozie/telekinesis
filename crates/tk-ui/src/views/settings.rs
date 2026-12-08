@@ -809,12 +809,51 @@ fn render_app_updates(app: &mut TelekinesisApp, ui: &mut Ui) {
             });
         });
         ui.add_space(10.0);
-        if widgets::toggle_switch(
-            ui,
-            &mut app.settings.auto_check_updates,
-            "Check for Updates on Startup",
-        )
-        .clicked()
+        let mut toggled = false;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 26.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new("Check for Updates on Startup")
+                        .size(13.5)
+                        .color(Color32::from_rgb(0xd6, 0xd3, 0xcc)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (pill, resp) =
+                        ui.allocate_exact_size(egui::vec2(32.0, 18.0), egui::Sense::click());
+                    if resp.clicked() {
+                        app.settings.auto_check_updates = !app.settings.auto_check_updates;
+                        toggled = true;
+                    }
+                    let p = ui.painter();
+                    let bg = if app.settings.auto_check_updates {
+                        theme::ACCENT_PRIMARY
+                    } else {
+                        theme::CONTROL_BG
+                    };
+                    p.rect_filled(pill, theme::RADIUS_PILL, bg);
+                    p.rect_stroke(
+                        pill,
+                        theme::RADIUS_PILL,
+                        Stroke::new(1.0_f32, theme::BORDER_CONTROL),
+                        egui::StrokeKind::Inside,
+                    );
+                    let knob_x = if app.settings.auto_check_updates {
+                        pill.max.x - 9.0
+                    } else {
+                        pill.min.x + 9.0
+                    };
+                    let knob_col = if app.settings.auto_check_updates {
+                        theme::ON_GOLD_INK
+                    } else {
+                        theme::TEXT_PRIMARY
+                    };
+                    p.circle_filled(egui::pos2(knob_x, pill.center().y), 6.0, knob_col);
+                });
+            },
+        );
+        if toggled
             && let Err(err) = app
                 .backend
                 .cmd_tx
