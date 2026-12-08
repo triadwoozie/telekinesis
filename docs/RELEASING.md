@@ -28,7 +28,9 @@ Pushing a `v*` tag triggers `.github/workflows/build.yml` to build and publish:
 | --- | --- | --- |
 | Linux (x86_64) | `telekinesis-linux-x86_64` | Standalone binary |
 | Linux (x86_64) | `telekinesis-linux-x86_64.tar.gz` | Portable archive |
+| Linux (x86_64) | `telekinesis-linux-x86_64.AppImage` | Portable AppImage |
 | Linux (x86_64) | `telekinesis-installer-linux-x86_64` | Guided GUI installer |
+| Linux (x86_64) | `telekinesis-installer-linux-x86_64.AppImage` | Guided GUI installer (AppImage) |
 | Windows (x86_64) | `telekinesis-windows-x86_64.exe` | Standalone executable |
 | Windows (x86_64) | `telekinesis-windows-x86_64-portable.zip` | Portable zip |
 | Windows (x86_64) | `telekinesis-setup-windows-x86_64.exe` | Guided GUI installer |
@@ -53,7 +55,9 @@ Welcome to Telekinesis v<VERSION>, a pure-Rust desktop game launcher and FitGirl
 
 | Platform | Package | Description |
 | --- | --- | --- |
-| Linux (x86_64) | `telekinesis-installer-linux-x86_64` | Guided installer (sets up `~/.local/share/telekinesis`, desktop entry, and icon) |
+| Linux (x86_64) | `telekinesis-installer-linux-x86_64.AppImage` | Guided installer AppImage (sets up `~/.local/share/telekinesis`, desktop entry, and icon) |
+| Linux (x86_64) | `telekinesis-installer-linux-x86_64` | Guided installer binary |
+| Linux (x86_64) | `telekinesis-linux-x86_64.AppImage` | Portable Linux AppImage |
 | Linux (x86_64) | `telekinesis-linux-x86_64.tar.gz` | Portable Linux archive |
 | Windows (x86_64) | `telekinesis-setup-windows-x86_64.exe` | Guided installer (sets up `%LOCALAPPDATA%\Programs\Telekinesis` and shortcuts) |
 | Windows (x86_64) | `telekinesis-windows-x86_64-portable.zip` | Portable Windows archive |

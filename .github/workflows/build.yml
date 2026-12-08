@@ -49,6 +49,44 @@ jobs:
           (cd dist/payload && zip -9 ../payload.zip telekinesis)
           TELEKINESIS_PAYLOAD_ZIP="$PWD/dist/payload.zip" cargo build --release -p tk-installer
           install -D -m 0755 target/release/telekinesis-installer dist/telekinesis-installer-linux-x86_64
+          # Package AppImage & Installer AppImage
+          curl -fsSL -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          mkdir -p dist/Telekinesis.AppDir/usr/bin dist/TelekinesisInstaller.AppDir/usr/bin
+          install -D -m 0755 target/release/telekinesis dist/Telekinesis.AppDir/usr/bin/telekinesis
+          cp appicon.png dist/Telekinesis.AppDir/telekinesis.png
+          cat > dist/Telekinesis.AppDir/telekinesis.desktop << 'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Telekinesis
+          Exec=telekinesis
+          Icon=telekinesis
+          Categories=Game;
+          EOF
+          cat > dist/Telekinesis.AppDir/AppRun << 'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/telekinesis" "$@"
+          EOF
+          chmod +x dist/Telekinesis.AppDir/AppRun
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool.AppImage dist/Telekinesis.AppDir dist/telekinesis-linux-x86_64.AppImage
+          install -D -m 0755 target/release/telekinesis-installer dist/TelekinesisInstaller.AppDir/usr/bin/telekinesis-installer
+          cp appicon.png dist/TelekinesisInstaller.AppDir/telekinesis-installer.png
+          cat > dist/TelekinesisInstaller.AppDir/telekinesis-installer.desktop << 'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Telekinesis Installer
+          Exec=telekinesis-installer
+          Icon=telekinesis-installer
+          Categories=Game;
+          EOF
+          cat > dist/TelekinesisInstaller.AppDir/AppRun << 'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/telekinesis-installer" "$@"
+          EOF
+          chmod +x dist/TelekinesisInstaller.AppDir/AppRun
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool.AppImage dist/TelekinesisInstaller.AppDir dist/telekinesis-installer-linux-x86_64.AppImage
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -56,7 +94,9 @@ jobs:
           path: |
             dist/telekinesis-linux-x86_64
             dist/telekinesis-linux-x86_64.tar.gz
+            dist/telekinesis-linux-x86_64.AppImage
             dist/telekinesis-installer-linux-x86_64
+            dist/telekinesis-installer-linux-x86_64.AppImage
           if-no-files-found: error
 
   windows:
@@ -119,7 +159,9 @@ jobs:
           files: |
             release-files/telekinesis-linux-x86_64
             release-files/telekinesis-linux-x86_64.tar.gz
+            release-files/telekinesis-linux-x86_64.AppImage
             release-files/telekinesis-installer-linux-x86_64
+            release-files/telekinesis-installer-linux-x86_64.AppImage
             release-files/telekinesis-windows-x86_64.exe
             release-files/telekinesis-windows-x86_64-portable.zip
             release-files/telekinesis-setup-windows-x86_64.exe
