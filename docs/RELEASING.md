@@ -34,6 +34,8 @@ Pushing a `v*` tag triggers `.github/workflows/build.yml` to build and publish:
 
 ## 4. Tag & Publish
 
+Releases are published as standard GitHub Releases (`prerelease: false`, without the GitHub pre-release flag).
+
 ```bash
 git tag -a "v0.1.0-alpha.1" -m "Telekinesis v0.1.0-alpha.1"
 git push origin main
