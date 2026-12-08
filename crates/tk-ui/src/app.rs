@@ -855,6 +855,8 @@ impl TelekinesisApp {
                     .id_salt("library_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let viewport_clip = ui.clip_rect().intersect(ui.max_rect());
+                        ui.set_clip_rect(viewport_clip);
                         Frame::NONE
                             .inner_margin(Margin::symmetric(24, 20))
                             .show(ui, |ui| {
@@ -1845,7 +1847,11 @@ impl TelekinesisApp {
                 "Proton-CachyOS (-slr-x86_64 Gameplay + FSR 4)",
             ),
         ] {
-            let active = self.runners.iter().find(|r| r.kind == kind && r.is_active);
+            let active = self
+                .runners
+                .iter()
+                .find(|r| r.kind == kind && r.is_active)
+                .or_else(|| self.runners.iter().find(|r| r.kind == kind));
             let has_prev = self.runners.iter().any(|r| r.kind == kind && r.is_previous);
 
             Frame::new()
@@ -1857,39 +1863,73 @@ impl TelekinesisApp {
                     ui.set_width((width - 40.0).max(200.0));
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(desc)
-                                    .size(theme::FONT_BODY)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(
+                                    RichText::new(desc)
+                                        .size(theme::FONT_BODY)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                if active.is_some() {
+                                    let badge_label = if kind == RunnerKind::GeProton {
+                                        "Pinned · Ready"
+                                    } else {
+                                        "Ready"
+                                    };
+                                    widgets::status_pill(
+                                        ui,
+                                        badge_label,
+                                        theme::BADGE_OK_BG,
+                                        theme::BADGE_OK_FG,
+                                    );
+                                }
+                            });
                             ui.label(
                                 RichText::new(
                                     active
-                                        .map(|r| format!("Installed: {}", r.version))
+                                        .map(|r| {
+                                            format!("{} · {}", r.version, r.install_dir.display())
+                                        })
                                         .unwrap_or_else(|| "Not installed".to_string()),
                                 )
                                 .size(theme::FONT_CAPTION)
                                 .color(theme::TEXT_MUTED),
                             );
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::secondary_button(
-                                ui,
-                                Some(icons::ARROWS_CLOCKWISE),
-                                "Check Updates",
-                                None,
-                                28.0,
-                            )
-                            .clicked()
-                            {
-                                self.send_cmd(BackendCommand::UpdateRunner { kind });
-                            }
-                            if has_prev
-                                && widgets::secondary_button(ui, None, "Rollback", None, 28.0)
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match kind {
+                            RunnerKind::GeProton => {
+                                if active.is_none()
+                                    && widgets::primary_button(
+                                        ui,
+                                        Some(icons::DOWNLOAD_SIMPLE),
+                                        "Install 10-26",
+                                        None,
+                                        28.0,
+                                    )
                                     .clicked()
-                            {
-                                self.send_cmd(BackendCommand::RollbackRunner { kind });
+                                {
+                                    self.send_cmd(BackendCommand::UpdateRunner { kind });
+                                }
+                            }
+                            RunnerKind::ProtonCachyOs => {
+                                if widgets::secondary_button(
+                                    ui,
+                                    Some(icons::ARROWS_CLOCKWISE),
+                                    "Check Updates",
+                                    None,
+                                    28.0,
+                                )
+                                .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::UpdateRunner { kind });
+                                }
+                                if has_prev
+                                    && widgets::secondary_button(ui, None, "Rollback", None, 28.0)
+                                        .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::RollbackRunner { kind });
+                                }
                             }
                         });
                     });
@@ -1915,7 +1955,8 @@ impl TelekinesisApp {
         let mut trigger_install = false;
 
         let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
-        egui::Window::new("Add FitGirl Repack")
+        egui::Window::new("Add Repack")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -1931,7 +1972,7 @@ impl TelekinesisApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Install FitGirl Repack")
+                        RichText::new("Install Repack")
                             .size(theme::FONT_TITLE)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
@@ -2259,6 +2300,7 @@ impl TelekinesisApp {
         let mut keep_open = true;
         let offset_y = modal_backdrop_and_offset(ctx, "deps_modal");
         egui::Window::new("Native Wine Dependency Manager")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -2372,6 +2414,7 @@ impl TelekinesisApp {
 
         let offset_y = modal_backdrop_and_offset(ctx, "lutris_modal");
         egui::Window::new("Import from Lutris")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -2577,6 +2620,7 @@ impl TelekinesisApp {
 
         let offset_y = modal_backdrop_and_offset(ctx, "defender_consent_modal");
         egui::Window::new("Configure Windows Defender Exclusions?")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -2725,6 +2769,7 @@ impl TelekinesisApp {
 
         let offset_y = modal_backdrop_and_offset(ctx, "umip_modal");
         egui::Window::new("Disable UMIP in Bootloader")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -2877,6 +2922,7 @@ impl TelekinesisApp {
 
         let offset_y = modal_backdrop_and_offset(ctx, "win_import_modal");
         egui::Window::new("Import Installed Games")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -3037,10 +3083,10 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
 fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {
     let dim_t = ctx.animate_bool_with_time(egui::Id::new((id, "dim")), true, 0.12);
     let settle_t = ctx.animate_bool_with_time(egui::Id::new((id, "settle")), true, 0.14);
-    let alpha = (0.55 * 255.0 * dim_t).round().clamp(0.0, 255.0) as u8;
+    let alpha = (150.0 * dim_t).round().clamp(0.0, 255.0) as u8;
     ctx.layer_painter(egui::LayerId::new(
         egui::Order::Middle,
-        egui::Id::new((id, "backdrop")),
+        egui::Id::new("modal_scrim"),
     ))
     .rect_filled(
         ctx.content_rect(),

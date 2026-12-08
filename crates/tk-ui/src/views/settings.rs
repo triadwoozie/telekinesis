@@ -1,8 +1,8 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
-use crate::theme;
 #[cfg(target_os = "linux")]
 use crate::widgets;
+use crate::{icons, theme};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
@@ -140,27 +140,39 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
 
                             // 1. PREFERRED REPACK LANGUAGES
                             section_label(ui, "PREFERRED REPACK LANGUAGES");
-                            let lang_choice = match app
-                                .preferred_lang_buf
-                                .trim()
-                                .to_ascii_lowercase()
-                                .as_str()
-                            {
-                                "english" => "English",
-                                "japanese" => "Japanese",
-                                "english, japanese" | "english,japanese" => "English + Japanese",
-                                _ => "Custom...",
-                            };
+                            const LANG_OPTIONS: &[(&str, &str)] = &[
+                                ("English", "english"),
+                                ("Japanese", "japanese"),
+                                ("French", "french"),
+                                ("German", "german"),
+                                ("Spanish", "spanish"),
+                                ("Italian", "italian"),
+                                ("Portuguese (Brazil)", "portuguese-brazil"),
+                                ("Russian", "russian"),
+                                ("Korean", "korean"),
+                                ("Chinese (Simplified)", "chinese-simplified"),
+                                ("Chinese (Traditional)", "chinese-traditional"),
+                                ("Polish", "polish"),
+                                ("All Languages", "all"),
+                            ];
+                            let norm_lang = app.preferred_lang_buf.trim().to_ascii_lowercase();
+                            let lang_choice = LANG_OPTIONS
+                                .iter()
+                                .find(|(_, v)| *v == norm_lang)
+                                .map(|(l, _)| *l)
+                                .unwrap_or("Custom...");
                             let mut changed = false;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 let (dd_rect, dd_resp) =
                                     ui.allocate_exact_size(vec2(260.0, 32.0), Sense::click());
+                                let popup_id = ui.make_persistent_id("settings_lang_popup");
+                                let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
                                 let p = ui.painter();
                                 p.rect_filled(
                                     dd_rect,
                                     theme::RADIUS_CONTROL,
-                                    if dd_resp.hovered() {
+                                    if dd_resp.hovered() || popup_open {
                                         theme::CONTROL_BG
                                     } else {
                                         CARD_INACTIVE_BG
@@ -169,7 +181,14 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 p.rect_stroke(
                                     dd_rect,
                                     theme::RADIUS_CONTROL,
-                                    Stroke::new(1.0_f32, theme::BORDER),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        if popup_open {
+                                            Color32::from_rgb(0xde, 0xb0, 0x32)
+                                        } else {
+                                            theme::BORDER
+                                        },
+                                    ),
                                     StrokeKind::Inside,
                                 );
                                 p.text(
@@ -179,15 +198,17 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     theme::body_font(),
                                     theme::TEXT_PRIMARY,
                                 );
-                                p.text(
-                                    pos2(dd_rect.max.x - 12.0, dd_rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    "v",
-                                    FontId::proportional(11.0),
-                                    theme::TEXT_MUTED,
+                                icons::paint_chevron(
+                                    p,
+                                    pos2(dd_rect.max.x - 14.0, dd_rect.center().y),
+                                    popup_open,
+                                    if popup_open {
+                                        Color32::from_rgb(0xde, 0xb0, 0x32)
+                                    } else {
+                                        Color32::from_rgb(0xb4, 0xb4, 0xbc)
+                                    },
                                 );
 
-                                let popup_id = ui.make_persistent_id("settings_lang_popup");
                                 if dd_resp.clicked() {
                                     egui::Popup::toggle_id(ui.ctx(), popup_id);
                                 }
@@ -195,25 +216,26 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     .id(popup_id)
                                     .show(|ui| {
                                         ui.set_min_width(244.0);
-                                        for (label, value) in [
-                                            ("English", "english"),
-                                            ("Japanese", "japanese"),
-                                            ("English + Japanese", "english, japanese"),
-                                            ("Custom...", ""),
-                                        ] {
+                                        for &(label, value) in LANG_OPTIONS {
                                             if ui
                                                 .selectable_label(lang_choice == label, label)
                                                 .clicked()
                                             {
-                                                if !value.is_empty() {
-                                                    app.preferred_lang_buf = value.to_string();
-                                                    changed = true;
-                                                } else if lang_choice != "Custom..." {
-                                                    app.preferred_lang_buf =
-                                                        "english, french".to_string();
-                                                    changed = true;
-                                                }
+                                                app.preferred_lang_buf = value.to_string();
+                                                changed = true;
                                             }
+                                        }
+                                        if ui
+                                            .selectable_label(
+                                                lang_choice == "Custom...",
+                                                "Custom...",
+                                            )
+                                            .clicked()
+                                            && lang_choice != "Custom..."
+                                        {
+                                            app.preferred_lang_buf =
+                                                "english, japanese".to_string();
+                                            changed = true;
                                         }
                                     });
 
@@ -231,7 +253,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                             });
                             helper_caption(
                                 ui,
-                                "Selective FitGirl download filter for voice and text archives.",
+                                "Selective repack download filter for voice and text archives.",
                             );
 
                             // 2. UNPACK RAM CAP

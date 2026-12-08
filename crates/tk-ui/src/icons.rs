@@ -82,3 +82,42 @@ pub fn paint_glyph(p: &Painter, center: Pos2, glyph: &str, size: f32, color: Col
     );
     p.galley(pos, galley, color);
 }
+
+/// Paints a crisp 5-point vector star centered at `center`.
+pub fn paint_star_icon(p: &Painter, center: Pos2, radius: f32, filled: bool, color: Color32) {
+    let mut pts = Vec::with_capacity(10);
+    let inner_r = radius * 0.42;
+    let start_angle = -std::f32::consts::FRAC_PI_2;
+    for i in 0..10 {
+        let r = if i % 2 == 0 { radius } else { inner_r };
+        let angle = start_angle + (i as f32) * (std::f32::consts::PI / 5.0);
+        pts.push(pos2(center.x + r * angle.cos(), center.y + r * angle.sin()));
+    }
+
+    if filled {
+        for i in 0..10 {
+            let next = (i + 1) % 10;
+            p.add(egui::Shape::convex_polygon(
+                vec![center, pts[i], pts[next]],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    } else {
+        p.add(egui::Shape::closed_line(
+            pts,
+            egui::Stroke::new(1.5_f32, color),
+        ));
+    }
+}
+
+/// Paints a 10x6px 2-segment vector chevron polyline (`1.5px` stroke).
+pub fn paint_chevron(p: &Painter, center: Pos2, open: bool, color: Color32) {
+    let dy = if open { -2.5 } else { 2.5 };
+    let pts = vec![
+        pos2(center.x - 4.5, center.y - dy),
+        pos2(center.x, center.y + dy),
+        pos2(center.x + 4.5, center.y - dy),
+    ];
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, color)));
+}

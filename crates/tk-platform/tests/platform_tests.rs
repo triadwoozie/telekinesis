@@ -335,3 +335,35 @@ fn linuwux_launch_plan_injects_ld_preload_and_env_flags() {
             .contains(&("LINUWUX_WIN32U_FREE_GUARD".to_string(), "1".to_string()))
     );
 }
+
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn proton_runner_discovery_finds_ge_and_cachyos_across_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let steam_compat = dir.path().join("Steam/compatibilitytools.d");
+    let ge_dir = steam_compat.join("GE-Proton10-26");
+    let cachy_dir = dir
+        .path()
+        .join("telekinesis/runners/proton-cachyos-10.0-slr");
+    std::fs::create_dir_all(&ge_dir).unwrap();
+    std::fs::create_dir_all(&cachy_dir).unwrap();
+    std::fs::write(ge_dir.join("proton"), "#!/bin/sh\n").unwrap();
+    std::fs::write(cachy_dir.join("proton"), "#!/bin/sh\n").unwrap();
+
+    let found = tk_platform::runners::discover_proton_runners_in_dirs(&[
+        dir.path().join("telekinesis/runners"),
+        steam_compat,
+    ]);
+    assert_eq!(found.len(), 2);
+    let ge = found
+        .iter()
+        .find(|r| r.kind == tk_core::RunnerKind::GeProton)
+        .expect("GE-Proton10-26 should be discovered");
+    assert_eq!(ge.version, "GE-Proton10-26");
+    assert!(ge.is_active);
+    let cachy = found
+        .iter()
+        .find(|r| r.kind == tk_core::RunnerKind::ProtonCachyOs)
+        .expect("Proton-CachyOS should be discovered");
+    assert!(cachy.is_active);
+}

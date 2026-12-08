@@ -45,17 +45,50 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
     }
 
     // Wrap title strictly within available_width (18px SemiBold #f0ede6, clamped visually to 2 lines)
-    let title_w = ui.available_width();
+    // with a vector star favorite toggle on the right.
+    let star_btn_w = 24.0;
+    let title_w = (ui.available_width() - star_btn_w - 8.0).max(80.0);
     let title_text = clamp_to_two_lines(ui, &game.title, 18.0, title_w);
-    ui.add(
-        Label::new(
-            RichText::new(title_text)
-                .size(18.0)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        )
-        .wrap(),
-    );
+    let mut fav = app.favorites.contains(&game.game_id);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui(vec2(title_w, 0.0), |ui| {
+            ui.add(
+                Label::new(
+                    RichText::new(title_text)
+                        .size(18.0)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+        });
+        let (star_rect, star_resp) =
+            ui.allocate_exact_size(vec2(star_btn_w, star_btn_w), Sense::click());
+        let star_col = if fav {
+            Color32::from_rgb(0xde, 0xb0, 0x32)
+        } else if star_resp.hovered() {
+            Color32::from_rgb(0xf0, 0xed, 0xe6)
+        } else {
+            Color32::from_rgb(0xb4, 0xb4, 0xbc)
+        };
+        icons::paint_star_icon(ui.painter(), star_rect.center(), 7.5, fav, star_col);
+        if star_resp
+            .on_hover_text(if fav {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            })
+            .clicked()
+        {
+            fav = !fav;
+            if fav {
+                app.favorites.insert(game.game_id.clone());
+            } else {
+                app.favorites.remove(&game.game_id);
+            }
+        }
+    });
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -116,15 +149,6 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             .spawn();
         }
     });
-
-    let mut fav = app.favorites.contains(&game.game_id);
-    if widgets::checkbox(ui, &mut fav, "Favorite").clicked() {
-        if fav {
-            app.favorites.insert(game.game_id.clone());
-        } else {
-            app.favorites.remove(&game.game_id);
-        }
-    }
 
     #[cfg(target_os = "linux")]
     if game.platform == GamePlatform::WindowsProton {

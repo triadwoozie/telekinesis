@@ -277,18 +277,36 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
             } else {
                 ui.painter()
                     .rect_filled(bar_rect, theme::RADIUS_CONTROL, theme::INSET_BG);
-                let denom = (total_managed as f32).max(1.0);
+                let non_zero: Vec<(StorageCategory, u64, Color32)> = cat_data
+                    .iter()
+                    .copied()
+                    .filter(|(_, bytes, _)| *bytes > 0)
+                    .collect();
+                let denom = (non_zero_total as f32).max(1.0);
+                let gap = 2.0_f32;
+                let total_gaps = gap * (non_zero.len().saturating_sub(1)) as f32;
+                let usable_w = (bar_rect.width() - total_gaps).max(0.0);
+                let raw_widths: Vec<f32> = non_zero
+                    .iter()
+                    .map(|(_, bytes, _)| ((*bytes as f32 / denom) * usable_w).max(8.0))
+                    .collect();
+                let raw_sum: f32 = raw_widths.iter().sum();
+                let scale = if raw_sum > 0.0 {
+                    usable_w / raw_sum
+                } else {
+                    1.0
+                };
+
                 let mut cursor_x = bar_rect.min.x;
-                let tail_w = (bar_rect.width() * 0.08).max(24.0);
-                let usable_w = (bar_rect.width() - tail_w).max(0.0);
                 let font = FontId::proportional(11.0);
 
-                for &(cat, bytes, accent) in &cat_data {
-                    if bytes == 0 {
-                        continue;
-                    }
-                    let seg_w = ((bytes as f32 / denom) * usable_w).max(8.0);
-                    let seg_end = (cursor_x + seg_w).min(bar_rect.max.x);
+                for (idx, &(cat, bytes, accent)) in non_zero.iter().enumerate() {
+                    let is_last = idx + 1 == non_zero.len();
+                    let seg_end = if is_last {
+                        bar_rect.max.x
+                    } else {
+                        (cursor_x + raw_widths[idx] * scale).min(bar_rect.max.x)
+                    };
                     let seg_rect = Rect::from_min_max(
                         pos2(cursor_x, bar_rect.min.y),
                         pos2(seg_end, bar_rect.max.y),
@@ -297,7 +315,9 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
                         .rect_filled(seg_rect, CornerRadius::same(2), accent);
 
                     let size_label = format_bytes(bytes);
+                    let pct = (bytes as f64 / non_zero_total as f64) * 100.0;
                     let full_label = format!("{} · {}", cat.label(), size_label);
+                    let tooltip = format!("{} · {} ({:.1}%)", cat.label(), size_label, pct);
                     let full_w = ui
                         .painter()
                         .layout_no_wrap(full_label.clone(), font.clone(), theme::CANVAS_BG)
@@ -328,29 +348,28 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
                                 theme::CANVAS_BG,
                             );
                         }
-                        SegmentLabelMode::TooltipOnly => {
-                            ui.interact(
-                                seg_rect,
-                                ui.id().with(("storage_seg", cat.label())),
-                                Sense::hover(),
-                            )
-                            .on_hover_text(full_label);
-                        }
+                        SegmentLabelMode::TooltipOnly => {}
                     }
 
-                    cursor_x = seg_end + 2.0;
-                }
-                if cursor_x < bar_rect.max.x {
-                    let tail_rect = Rect::from_min_max(
-                        pos2(cursor_x, bar_rect.min.y),
-                        pos2(bar_rect.max.x, bar_rect.max.y),
-                    );
-                    ui.painter()
-                        .rect_filled(tail_rect, CornerRadius::same(4), theme::TAIL_SEGMENT);
+                    ui.interact(
+                        seg_rect,
+                        ui.id().with(("storage_seg", cat.label())),
+                        Sense::hover(),
+                    )
+                    .on_hover_text(tooltip);
+
+                    cursor_x = seg_end + gap;
                 }
             }
 
-            ui.add_space(18.0);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Managed disk breakdown across Telekinesis directories")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            );
+
+            ui.add_space(14.0);
 
             // 4. Two-Column Detail Split (65% Left / 35% Right)
             let left_w = (avail_w * 0.65 - 8.0).max(360.0);

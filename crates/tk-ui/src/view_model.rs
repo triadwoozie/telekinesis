@@ -151,7 +151,7 @@ impl StorageCategory {
                 "Unpacked Windows game directories registered in your Telekinesis library. Removing a game deletes its files from disk."
             }
             Self::RepackStaging => {
-                "Temporary .bin archives and setup.exe files from FitGirl repacks. Safe to remove once installation has completed."
+                "Temporary .bin archives and setup.exe files from repacks. Safe to remove once installation has completed."
             }
             Self::ProtonRunners => {
                 "Pinned GE-Proton10-26 installer runtime and Proton-CachyOS gameplay builds. Keep at least one active runner."

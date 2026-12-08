@@ -204,3 +204,105 @@ async fn download_to_file(
     }
     Ok(())
 }
+
+/// Scans Telekinesis's managed runners directory plus standard Steam/Heroic compatibility tool
+/// paths for existing `GE-Proton` and `Proton-CachyOS` installations.
+pub fn discover_proton_runners(managed_runners_dir: &Path) -> Vec<RunnerEntry> {
+    let mut dirs = vec![managed_runners_dir.to_path_buf()];
+    if let Some(xdg_data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg_data).join("Steam/compatibilitytools.d"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let home_dir = PathBuf::from(home);
+        dirs.push(home_dir.join(".local/share/Steam/compatibilitytools.d"));
+        dirs.push(home_dir.join(".config/heroic/tools/proton"));
+    }
+    dirs.push(PathBuf::from("/usr/share/steam/compatibilitytools.d"));
+    discover_proton_runners_in_dirs(&dirs)
+}
+
+/// Scans an explicit list of directories for `GE-Proton` and `Proton-CachyOS` builds.
+pub fn discover_proton_runners_in_dirs(dirs: &[PathBuf]) -> Vec<RunnerEntry> {
+    let mut found = Vec::new();
+    let mut seen_dirs = std::collections::HashSet::new();
+
+    for root in dirs {
+        let Ok(canon_root) = std::fs::canonicalize(root) else {
+            continue;
+        };
+        if !seen_dirs.insert(canon_root.clone()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&canon_root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let resolved = resolve_extracted_root(&path);
+            let dir_name = resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .or_else(|| path.file_name().and_then(|n| n.to_str()))
+                .unwrap_or("")
+                .to_string();
+            let lower = dir_name.to_ascii_lowercase();
+
+            let kind = if lower.contains("ge-proton") {
+                RunnerKind::GeProton
+            } else if lower.contains("proton-cachyos") || lower.contains("cachyos") {
+                RunnerKind::ProtonCachyOs
+            } else {
+                continue;
+            };
+
+            let has_proton_bin = resolved.join("proton").exists()
+                || resolved.join("files/bin/wine").exists()
+                || resolved.join("dist/bin/wine").exists();
+            if !has_proton_bin {
+                continue;
+            }
+
+            let version = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&dir_name)
+                .to_string();
+
+            found.push(RunnerEntry {
+                runner_id: format!("{}-{}", kind.to_db(), version),
+                kind,
+                version,
+                install_dir: resolved,
+                sha512: String::new(),
+                is_active: false,
+                is_previous: false,
+            });
+        }
+    }
+
+    // Mark active entries: prefer exact GE-Proton10-26 for GeProton, and latest version for ProtonCachyOs.
+    if let Some(best_ge) = found
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == RunnerKind::GeProton)
+        .max_by_key(|(_, r)| (r.version == "GE-Proton10-26", r.version.clone()))
+        .map(|(i, _)| i)
+    {
+        found[best_ge].is_active = true;
+    }
+
+    if let Some(best_cachy) = found
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == RunnerKind::ProtonCachyOs)
+        .max_by_key(|(_, r)| r.version.clone())
+        .map(|(i, _)| i)
+    {
+        found[best_cachy].is_active = true;
+    }
+
+    found
+}

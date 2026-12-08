@@ -47,7 +47,7 @@ use tk_platform::linux::{
 #[cfg(target_os = "linux")]
 use tk_platform::prefix::prepare_prefix;
 #[cfg(target_os = "linux")]
-use tk_platform::runners::download_runner;
+use tk_platform::runners::{discover_proton_runners, download_runner};
 use tk_platform::snapshots::{create_build_snapshot, restore_build_snapshot};
 use tk_platform::telemetry::{detect_running_game_ids, query_drive_spaces};
 use tk_torrent::{PostDownloadAction, ResolvedTorrent, TorrentEngine, post_download_action};
@@ -339,6 +339,21 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                     let guard = db.lock().await;
                     let games = guard.list_games().unwrap_or_default();
                     let jobs = guard.list_jobs().unwrap_or_default();
+                    #[cfg(target_os = "linux")]
+                    {
+                        let existing = guard.list_runners().unwrap_or_default();
+                        for mut d in discover_proton_runners(&paths.runners_dir) {
+                            let already = existing.iter().find(|r| {
+                                r.install_dir == d.install_dir || r.runner_id == d.runner_id
+                            });
+                            if already.is_none() {
+                                if existing.iter().any(|r| r.kind == d.kind && r.is_active) {
+                                    d.is_active = false;
+                                }
+                                let _ = guard.upsert_runner(&d);
+                            }
+                        }
+                    }
                     let runners = guard.list_runners().unwrap_or_default();
                     let drives = query_drive_spaces(&[
                         settings.default_install_dir.as_path(),

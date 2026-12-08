@@ -1,13 +1,14 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
-use crate::theme;
 use crate::view_model::InspectorTab;
+use crate::{icons, theme};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
 #[cfg(not(target_os = "linux"))]
 use tk_core::GameEntry;
+use tk_core::classifier::format_bytes;
 #[cfg(target_os = "linux")]
 use tk_core::{Fsr4Mode, GameEntry, GamePlatform};
 
@@ -21,15 +22,17 @@ pub struct PosterGridMetrics {
     pub total_card_h: f32,
 }
 
-/// Computes exact 2:3 vertical poster card dimensions from the available grid width.
+/// Computes exact 2:3 vertical poster card dimensions dynamically from the available grid width.
 pub fn compute_poster_grid_metrics(avail_width: f32) -> PosterGridMetrics {
-    let cols = if avail_width < 1150.0 { 5 } else { 6 };
     let gutter = 14.0;
+    let cols = ((avail_width + gutter) / (156.0 + gutter))
+        .floor()
+        .clamp(2.0, 6.0) as usize;
     let cover_w = ((avail_width - gutter * (cols - 1) as f32) / cols as f32)
         .floor()
-        .max(110.0);
+        .max(80.0);
     let cover_h = (cover_w * 1.5).round();
-    let footer_h = 46.0;
+    let footer_h = 32.0;
     PosterGridMetrics {
         cols,
         gutter,
@@ -81,7 +84,8 @@ pub fn render_cover_card(
     let (card_rect, resp) =
         ui.allocate_exact_size(vec2(metrics.cover_w, metrics.total_card_h), Sense::click());
 
-    let hover_t = ctx.animate_bool_with_time(card_id.with("hover"), resp.hovered(), 0.14);
+    let card_hovered = ui.rect_contains_pointer(card_rect);
+    let hover_t = ctx.animate_bool_with_time(card_id.with("hover"), card_hovered, 0.14);
     let lift_y = -3.0 * hover_t;
 
     let cover_rect = Rect::from_min_size(
@@ -161,6 +165,46 @@ pub fn render_cover_card(
     );
 
     let scrim_t = if is_running { 1.0 } else { hover_t };
+    let is_fav = app.favorites.contains(&game.game_id);
+    if is_fav || hover_t > 0.01 {
+        let star_rect = Rect::from_min_size(
+            pos2(cover_rect.max.x - 26.0, cover_rect.min.y + 6.0),
+            vec2(20.0, 20.0),
+        );
+        let star_resp = ui.interact(
+            star_rect,
+            ui.id().with(("card_star", &game.game_id)),
+            Sense::click(),
+        );
+        let alpha = if is_fav {
+            255
+        } else {
+            (255.0 * hover_t).round().clamp(0.0, 255.0) as u8
+        };
+        let badge_bg = Color32::from_rgba_unmultiplied(
+            0x16,
+            0x16,
+            0x18,
+            ((if star_resp.hovered() { 220.0 } else { 170.0 }) * if is_fav { 1.0 } else { hover_t })
+                .round() as u8,
+        );
+        ui.painter()
+            .circle_filled(star_rect.center(), 10.0, badge_bg);
+        let star_col = if is_fav {
+            Color32::from_rgba_unmultiplied(0xde, 0xb0, 0x32, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied(0xf0, 0xed, 0xe6, alpha)
+        };
+        icons::paint_star_icon(ui.painter(), star_rect.center(), 6.5, is_fav, star_col);
+        if star_resp.clicked() {
+            if is_fav {
+                app.favorites.remove(&game.game_id);
+            } else {
+                app.favorites.insert(game.game_id.clone());
+            }
+        }
+    }
+
     if scrim_t > 0.01 {
         let bar = Rect::from_min_max(
             pos2(cover_rect.min.x + 1.5, cover_rect.max.y - 40.0),
@@ -188,7 +232,7 @@ pub fn render_cover_card(
             Sense::click(),
         );
         let play_bg = if play_resp.hovered() {
-            theme::ACCENT_PRIMARY_HOVER
+            Color32::from_rgb(0xd9, 0xaa, 0x32)
         } else {
             theme::ACCENT_PRIMARY
         };
@@ -206,13 +250,8 @@ pub fn render_cover_card(
             play_rect.center(),
             Align2::CENTER_CENTER,
             if is_running { "Running" } else { "Play" },
-            theme::caption_font(),
-            Color32::from_rgba_unmultiplied(
-                theme::ON_GOLD_INK.r(),
-                theme::ON_GOLD_INK.g(),
-                theme::ON_GOLD_INK.b(),
-                (255.0 * scrim_t).round() as u8,
-            ),
+            FontId::proportional(11.5),
+            Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, (255.0 * scrim_t).round() as u8),
         );
         if play_resp.clicked() && !is_running {
             app.send_cmd(BackendCommand::LaunchGame {
@@ -287,13 +326,13 @@ pub fn render_cover_card(
         }
     });
 
-    // 46px card footer: 8px top padding + truncated 13px title + truncated 11px runner subtitle
+    // Card footer: 8px top padding + single-line truncated 13px SemiBold title
     let footer_inner = Rect::from_min_max(
         pos2(footer_rect.min.x, footer_rect.min.y + 8.0),
         footer_rect.max,
     );
     #[cfg(target_os = "windows")]
-    let sub_text = if is_running {
+    let runner_label = if is_running {
         "Running"
     } else if game.steam_app_id.is_some() {
         "Installed"
@@ -301,7 +340,7 @@ pub fn render_cover_card(
         "Local"
     };
     #[cfg(not(target_os = "windows"))]
-    let sub_text = if is_running {
+    let runner_label = if is_running {
         "Running"
     } else if !game.runner_id.trim().is_empty() {
         game.runner_id.as_str()
@@ -311,15 +350,28 @@ pub fn render_cover_card(
             GamePlatform::LinuxNative => "Native Linux",
         }
     };
-    let sub_color = if is_running {
-        theme::STATUS_OK
+
+    let playtime_str = if game.playtime_seconds >= 3600 {
+        format!("{:.1}h", game.playtime_seconds as f64 / 3600.0)
+    } else if game.playtime_seconds >= 60 {
+        format!("{}m", game.playtime_seconds / 60)
     } else {
-        Color32::from_rgb(0x7e, 0x80, 0x8a)
+        "0m".to_string()
     };
+    let install_size = app
+        .prefix_stats
+        .per_game_bytes
+        .get(&game.game_id)
+        .copied()
+        .map(format_bytes)
+        .unwrap_or_else(|| "—".to_string());
+    resp.on_hover_text(format!(
+        "{}\nSize: {}\nPlaytime: {}",
+        runner_label, install_size, playtime_str
+    ));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_inner), |ui| {
         ui.set_width(metrics.cover_w);
-        ui.spacing_mut().item_spacing.y = 2.0;
         ui.add(
             Label::new(
                 RichText::new(&game.title)
@@ -329,7 +381,6 @@ pub fn render_cover_card(
             )
             .truncate(),
         );
-        ui.add(Label::new(RichText::new(sub_text).size(11.0).color(sub_color)).truncate());
     });
 }
 
@@ -354,16 +405,21 @@ mod tests {
 
     #[test]
     fn poster_grid_metrics_respects_breakpoints_and_2_3_aspect_ratio() {
+        let compact = compute_poster_grid_metrics(500.0);
+        assert_eq!(compact.cols, 3);
+        assert_eq!(compact.cover_h, (compact.cover_w * 1.5).round());
+        assert_eq!(compact.total_card_h, compact.cover_h + compact.footer_h);
+
         let narrow = compute_poster_grid_metrics(900.0);
         assert_eq!(narrow.cols, 5);
         assert_eq!(narrow.gutter, 14.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
-        assert_eq!(narrow.total_card_h, narrow.cover_h + 46.0);
+        assert_eq!(narrow.total_card_h, narrow.cover_h + narrow.footer_h);
 
         let wide = compute_poster_grid_metrics(1200.0);
         assert_eq!(wide.cols, 6);
         assert_eq!(wide.cover_h, (wide.cover_w * 1.5).round());
-        assert_eq!(wide.total_card_h, wide.cover_h + 46.0);
+        assert_eq!(wide.total_card_h, wide.cover_h + wide.footer_h);
     }
 
     #[test]
