@@ -8,6 +8,7 @@ license.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+semver.workspace = true
 rusqlite.workspace = true
 pelite.workspace = true
 sysinfo.workspace = true
@@ -18,10 +19,8 @@ tokio.workspace = true
 directories.workspace = true
 image.workspace = true
 tracing.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 serde_yaml_ng = "0.10"
 reflink-copy.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

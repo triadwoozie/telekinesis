@@ -1,5 +1,7 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
+use crate::theme::updates as update_colors;
+use crate::updates::{Command as UpdateCommand, State as UpdateState, release_text};
 use crate::{icons, theme, widgets};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
@@ -8,6 +10,7 @@ use eframe::egui::{
 #[cfg(target_os = "windows")]
 use tk_core::DefenderPromptMode;
 use tk_core::RamCapMode;
+use tk_core::updater::{AppUpdateInfo, CURRENT_VERSION, DownloadProgress};
 
 const SECTION_LABEL_COLOR: Color32 = theme::TEXT_FAINT; // #7d7465
 const CARD_INACTIVE_BG: Color32 = theme::CARD_BG; // #1d1915
@@ -731,11 +734,15 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 "Deletes inactive partial downloads and cached staging folders in ~/.cache/telekinesis/staging/.",
                             );
 
-                            ui.add_space(6.0);
+                            ui.add_space(12.0);
+                            render_app_updates(app, ui);
+
+                            ui.add_space(10.0);
                             ui.label(
-                                RichText::new(
-                                    "Telekinesis v0.1.0 · Pure-Rust Repack & Prefix Launcher",
-                                )
+                                RichText::new(format!(
+                                    "Telekinesis v{} · Pure-Rust Repack & Prefix Launcher",
+                                    CURRENT_VERSION
+                                ))
                                 .size(11.5)
                                 .color(SECTION_LABEL_COLOR),
                             );
@@ -744,4 +751,281 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                     });
                 });
         });
+}
+
+fn render_app_updates(app: &mut TelekinesisApp, ui: &mut Ui) {
+    let state = app.backend.updates.state.borrow().clone();
+    let heading = ui.label(
+        RichText::new("APP UPDATES")
+            .size(11.0)
+            .strong()
+            .color(update_colors::MUTED),
+    );
+    if std::mem::take(&mut app.scroll_to_app_updates) {
+        heading.scroll_to_me_animation(Some(Align::TOP), egui::style::ScrollAnimation::none());
+    }
+    ui.add_space(6.0);
+    let card = Frame::new()
+        .fill(update_colors::CARD)
+        .stroke(Stroke::new(1.0_f32, update_colors::OUTLINE))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(14));
+    let mut command = None;
+    card.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Current version: v{CURRENT_VERSION}"))
+                    .size(12.5)
+                    .strong()
+                    .color(update_colors::TITLE),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                update_badge(ui, &state)
+            });
+        });
+        if widgets::toggle_switch(
+            ui,
+            &mut app.settings.auto_check_updates,
+            "Check for Updates on Startup",
+        )
+        .clicked()
+            && let Err(err) = app
+                .backend
+                .cmd_tx
+                .try_send(BackendCommand::SaveSettings(app.settings.clone()))
+        {
+            app.settings.auto_check_updates = !app.settings.auto_check_updates;
+            app.toast_text = Some(format!("Could not save update settings: {err}"));
+        }
+
+        if let Some(info) = state.release() {
+            release_notes(ui, info);
+        }
+        match &state {
+            UpdateState::CheckFailed(error) => update_error(ui, error),
+            UpdateState::Available { info, error } => {
+                let asset = info.installable_asset();
+                if let Some(error) = error {
+                    update_error(ui, error);
+                } else if let Err(error) = &asset {
+                    update_error(ui, &error.to_string());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            asset.is_ok(),
+                            update_button("Download & Install Update", update_colors::GOLD),
+                        )
+                        .clicked()
+                    {
+                        command = Some(UpdateCommand::Download);
+                    }
+                    if ui
+                        .add(update_button("Check Now", update_colors::CONTROL))
+                        .clicked()
+                    {
+                        command = Some(UpdateCommand::Check);
+                    }
+                });
+            }
+            UpdateState::Downloading { progress, .. } => download_progress(ui, *progress),
+            UpdateState::Ready { error, .. } => {
+                if let Some(error) = error {
+                    update_error(ui, error);
+                } else {
+                    ui.label(
+                        RichText::new("Update verified. Restart Telekinesis to apply it.")
+                            .size(12.0)
+                            .color(update_colors::SUCCESS),
+                    );
+                }
+                if ui
+                    .add(update_button("Restart to Apply", update_colors::SUCCESS))
+                    .clicked()
+                {
+                    command = Some(UpdateCommand::Restart);
+                }
+            }
+            UpdateState::Restarting(_) | UpdateState::Relaunching => {
+                ui.add_enabled(
+                    false,
+                    update_button("Restarting...", update_colors::SUCCESS),
+                );
+            }
+            UpdateState::Idle | UpdateState::Checking | UpdateState::UpToDate => {}
+        }
+        if matches!(
+            state,
+            UpdateState::Idle
+                | UpdateState::Checking
+                | UpdateState::UpToDate
+                | UpdateState::CheckFailed(_)
+        ) && ui
+            .add_enabled(
+                !matches!(state, UpdateState::Checking),
+                update_button("Check Now", update_colors::CONTROL),
+            )
+            .clicked()
+        {
+            command = Some(UpdateCommand::Check);
+        }
+    });
+    if let Some(command) = command
+        && let Err(err) = app.backend.updates.commands.try_send(command)
+    {
+        app.toast_text = Some(format!("Could not start app update action: {err}"));
+    }
+}
+
+fn update_badge(ui: &mut Ui, state: &UpdateState) {
+    use update_colors as c;
+    let (label, fill, text) = match state {
+        UpdateState::Idle => ("Not Checked".into(), c::INSET, c::MUTED),
+        UpdateState::Checking => ("Checking...".into(), c::INSET, c::TEXT),
+        UpdateState::UpToDate => ("Up to Date".into(), c::SUCCESS_BG, c::SUCCESS),
+        UpdateState::CheckFailed(_) => ("Check Failed".into(), c::ERROR_BG, c::ERROR),
+        UpdateState::Available { info, .. } => (
+            format!("Update Available: v{}", info.version),
+            c::GOLD_BG,
+            c::GOLD_TEXT,
+        ),
+        UpdateState::Downloading { progress, .. } => (
+            if progress.verifying {
+                "Verifying"
+            } else {
+                "Downloading"
+            }
+            .into(),
+            c::GOLD_BG,
+            c::GOLD_TEXT,
+        ),
+        UpdateState::Ready { .. } => ("Ready to Restart".into(), c::SUCCESS_BG, c::SUCCESS),
+        UpdateState::Restarting(_) | UpdateState::Relaunching => {
+            ("Restarting...".into(), c::SUCCESS_BG, c::SUCCESS)
+        }
+    };
+    Frame::new()
+        .fill(fill)
+        .corner_radius(theme::RADIUS_PILL)
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .font(theme::update_pill_font())
+                        .color(text),
+                )
+                .truncate(),
+            )
+        });
+}
+
+fn update_button(label: &str, fill: Color32) -> egui::Button<'_> {
+    let text = if fill == update_colors::CONTROL {
+        update_colors::TITLE
+    } else {
+        update_colors::CANVAS
+    };
+    egui::Button::new(RichText::new(label).size(12.0).strong().color(text))
+        .min_size(vec2(0.0, 34.0))
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, update_colors::OUTLINE))
+        .corner_radius(6)
+}
+
+fn update_error(ui: &mut Ui, error: &str) {
+    ui.label(
+        RichText::new(release_text(error, 400))
+            .size(12.0)
+            .color(update_colors::TEXT),
+    );
+}
+
+fn release_notes(ui: &mut Ui, info: &AppUpdateInfo) {
+    if !info.title.trim().is_empty() {
+        ui.label(
+            RichText::new(&info.title)
+                .size(12.5)
+                .strong()
+                .color(update_colors::TITLE),
+        );
+    }
+    if let Some(date) = info
+        .published_at
+        .as_deref()
+        .and_then(|date| date.split_once('T'))
+    {
+        ui.label(
+            RichText::new(format!("Published {}", release_text(date.0, 20)))
+                .size(11.5)
+                .color(update_colors::MUTED),
+        );
+    }
+    Frame::new()
+        .fill(update_colors::INSET)
+        .stroke(Stroke::new(1.0_f32, update_colors::OUTLINE))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ScrollArea::vertical()
+                .id_salt(("app_update_notes", &info.version))
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    let label = if info.notes.trim().is_empty() {
+                        "No release notes were provided."
+                    } else {
+                        info.notes.trim()
+                    };
+                    ui.label(RichText::new(label).size(11.5).color(update_colors::TEXT));
+                });
+        });
+}
+
+fn download_progress(ui: &mut Ui, progress: DownloadProgress) {
+    use tk_core::classifier::format_bytes;
+    let downloaded = format_bytes(progress.downloaded_bytes);
+    let (caption, fraction) = match (progress.verifying, progress.total_bytes) {
+        (true, _) => (format!("Verifying update... {downloaded}"), Some(1.0)),
+        (false, Some(total)) if total > 0 => (
+            format!("Downloading... {downloaded} / {}", format_bytes(total)),
+            Some((progress.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0)),
+        ),
+        _ => (format!("Downloading... {downloaded}"), None),
+    };
+    ui.label(RichText::new(caption).size(12.0).color(update_colors::TEXT));
+    let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+    ui.painter().rect_filled(track, 4, update_colors::OUTLINE);
+    let (offset, width) = if let Some(fraction) = fraction {
+        (0.0, track.width() * fraction)
+    } else {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(40));
+        let phase = ui.input(|input| (input.time.sin() * 0.5 + 0.5) as f32);
+        (track.width() * 0.78 * phase, track.width() * 0.22)
+    };
+    if width > 0.0 {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(track.min + vec2(offset, 0.0), vec2(width, 8.0)),
+            4,
+            update_colors::GOLD,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_text;
+
+    #[test]
+    fn release_notes_hide_emoji_but_preserve_words_and_list_numbers() {
+        assert_eq!(
+            release_text(
+                "1. Fixed startup \u{1f680}\n2. Added logs \u{26a0}\u{fe0f}",
+                70
+            ),
+            "1. Fixed startup \n2. Added logs "
+        );
+    }
 }

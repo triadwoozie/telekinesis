@@ -44,6 +44,12 @@ cargo test --workspace
 cargo run -p tk-ui
 ```
 
+## App Updates
+
+Open **Settings → App Updates** to check for a release, download it, and restart into the verified version. The executable's directory must be writable by your account.
+
+The GitHub repository is private. To enable release checks, store a fine-grained GitHub token with read-only **Contents** access to `triadwoozie/telekinesis` in a file named `github-update-token` in the Telekinesis data directory. This is `~/.local/share/telekinesis/` on Linux by default and `%LOCALAPPDATA%\telekinesis\Telekinesis\data\` on Windows. Keep the file private (`chmod 600` on Linux) and out of the repository.
+
 ## Credits & References
 
 Telekinesis draws architectural inspiration, UI patterns, and core capabilities from the following projects:

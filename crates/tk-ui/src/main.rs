@@ -5,6 +5,7 @@ mod art_cache;
 mod backend;
 mod icons;
 mod theme;
+mod updates;
 mod view_model;
 mod views;
 mod widgets;

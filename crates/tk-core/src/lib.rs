@@ -15,6 +15,7 @@ pub mod paths;
 pub mod pe;
 pub mod repack_verify;
 pub mod steam;
+pub mod updater;
 pub mod win_import;
 
 pub use db::Database;

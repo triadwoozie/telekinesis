@@ -297,12 +297,14 @@ pub struct BackendHandle {
     pub cmd_tx: mpsc::Sender<BackendCommand>,
     pub event_rx: std::sync::Mutex<mpsc::Receiver<UiEvent>>,
     pub rt_handle: tokio::runtime::Handle,
+    pub(crate) updates: crate::updates::Handle,
 }
 
 pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<BackendCommand>(64);
     let (event_tx, event_rx) = mpsc::channel::<UiEvent>(128);
     let (rt_tx, rt_rx) = std::sync::mpsc::sync_channel::<tokio::runtime::Handle>(1);
+    let (updates, updater) = crate::updates::channel(ctx.clone());
 
     std::thread::Builder::new()
         .name("telekinesis-tokio".to_string())
@@ -330,6 +332,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         .load_settings(default_settings.clone())
                         .unwrap_or(default_settings)
                 };
+                tokio::spawn(updater.run(
+                    settings.auto_check_updates,
+                    paths.updates_dir.clone(),
+                    paths.data_dir.clone(),
+                ));
 
                 let torrent_engine = TorrentEngine::new(
                     settings.default_staging_dir.clone(),
@@ -1114,10 +1121,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         }
                         BackendCommand::SaveSettings(s) => {
                             let g = db.lock().await;
-                            let _ = g.save_settings(&s);
-                            let _ = event_tx
-                                .send(UiEvent::Toast("Settings saved".to_string()))
-                                .await;
+                            let message = match g.save_settings(&s) {
+                                Ok(()) => "Settings saved".to_owned(),
+                                Err(err) => format!("Could not save settings: {err}"),
+                            };
+                            let _ = event_tx.send(UiEvent::Toast(message)).await;
                             ctx.request_repaint();
                         }
                         BackendCommand::LaunchGame { game_id } => {
@@ -2127,6 +2135,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
         cmd_tx,
         event_rx: std::sync::Mutex::new(event_rx),
         rt_handle,
+        updates,
     }
 }
 

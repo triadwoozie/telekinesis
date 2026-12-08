@@ -31,4 +31,7 @@ pub enum CoreError {
 
     #[error("integrity check failed: {0}")]
     IntegrityFailed(String),
+
+    #[error("app update: {0}")]
+    Update(String),
 }

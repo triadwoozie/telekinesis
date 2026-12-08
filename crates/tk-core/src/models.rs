@@ -55,6 +55,8 @@ pub struct Settings {
     pub library_tile_width: f32,
     #[serde(default = "default_true")]
     pub keep_screen_awake: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -98,6 +100,7 @@ impl Settings {
             prompt_windows_import: true,
             library_tile_width: 165.0,
             keep_screen_awake: true,
+            auto_check_updates: true,
         }
     }
 }

@@ -61,6 +61,27 @@ pub const FONT_SECTION: f32 = 13.0;
 pub const FONT_BODY: f32 = 12.5;
 pub const FONT_CAPTION: f32 = 11.5;
 
+pub mod updates {
+    use egui::Color32;
+
+    pub const CANVAS: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
+    pub const CARD: Color32 = Color32::from_rgb(0x16, 0x17, 0x1a);
+    pub const INSET: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x22);
+    pub const OUTLINE: Color32 = Color32::from_rgb(0x2e, 0x30, 0x36);
+    pub const CONTROL: Color32 = Color32::from_rgb(0x28, 0x29, 0x2e);
+    pub const GOLD: Color32 = Color32::from_rgb(0xc9, 0x9a, 0x26);
+    pub const GOLD_TEXT: Color32 = Color32::from_rgb(0xde, 0xb0, 0x32);
+    pub const GOLD_BG: Color32 = Color32::from_rgb(0x25, 0x22, 0x16);
+    pub const GOLD_BORDER: Color32 = Color32::from_rgb(0x59, 0x43, 0x1b);
+    pub const TITLE: Color32 = Color32::from_rgb(0xf0, 0xed, 0xe6);
+    pub const TEXT: Color32 = Color32::from_rgb(0xb4, 0xb4, 0xbc);
+    pub const MUTED: Color32 = Color32::from_rgb(0x7e, 0x80, 0x8a);
+    pub const SUCCESS_BG: Color32 = Color32::from_rgb(0x1c, 0x2d, 0x24);
+    pub const SUCCESS: Color32 = Color32::from_rgb(0x4e, 0xa6, 0x7a);
+    pub const ERROR_BG: Color32 = Color32::from_rgb(0x2a, 0x1b, 0x19);
+    pub const ERROR: Color32 = Color32::from_rgb(0x96, 0x44, 0x3a);
+}
+
 // Geometry
 pub const WINDOW_RADIUS: u8 = 12;
 pub const RADIUS_CARD: CornerRadius = CornerRadius::same(12);
@@ -85,6 +106,10 @@ pub fn caption_font() -> FontId {
     FontId::proportional(FONT_CAPTION)
 }
 
+pub fn update_pill_font() -> FontId {
+    FontId::new(FONT_CAPTION, FontFamily::Name("tk-semibold".into()))
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -105,6 +130,26 @@ pub fn install_fonts(ctx: &egui::Context) {
             break;
         }
     }
+
+    let mut semibold = fonts.families[&FontFamily::Proportional].clone();
+    for path in [
+        "/usr/share/fonts/inter/Inter-SemiBold.otf",
+        "/usr/share/fonts/open-sans/OpenSans-Semibold.ttf",
+        "/usr/share/fonts/truetype/open-sans/OpenSans-Semibold.ttf",
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+        "C:\\Windows\\Fonts\\seguisb.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("tk-semibold".into(), FontData::from_owned(bytes).into());
+            semibold.insert(0, "tk-semibold".into());
+            break;
+        }
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("tk-semibold".into()), semibold);
 
     let mono_candidates = [
         "/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",

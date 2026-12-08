@@ -4,7 +4,7 @@ use crate::view_model::{
     InspectorTab, LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy,
     StorageCategory, ViewMode, active_jobs, filter_and_sort_games,
 };
-use crate::{icons, theme, widgets};
+use crate::{icons, theme, updates, widgets};
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, Ui, pos2, vec2,
@@ -142,6 +142,7 @@ pub struct TelekinesisApp {
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
     screenshot_requested: bool,
+    pub(crate) scroll_to_app_updates: bool,
 }
 
 impl TelekinesisApp {
@@ -258,6 +259,7 @@ impl TelekinesisApp {
             screenshot_path,
             screenshot_frames: 0,
             screenshot_requested: false,
+            scroll_to_app_updates: false,
         }
     }
 
@@ -536,6 +538,13 @@ impl TelekinesisApp {
     /// Top Navigation Bar (54px height, Longshot v1.3.1 stacked icon-above-label tabs).
     fn render_top_chrome(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
         let active_count = active_jobs(&self.jobs).len();
+        let update_label = self
+            .backend
+            .updates
+            .state
+            .borrow()
+            .release()
+            .map(|release| format!("Update v{}", release.version));
 
         egui::Panel::top("tk_top_chrome")
             .exact_size(60.0)
@@ -550,10 +559,31 @@ impl TelekinesisApp {
                 let header_rect = ui.max_rect();
                 let mid_y = header_rect.center().y;
                 let tabs_total_w = 84.0 * 4.0 + 8.0 * 3.0; // 360px
-                let center_rect = Rect::from_center_size(
-                    pos2(header_rect.center().x, mid_y),
-                    vec2(tabs_total_w, 48.0),
-                );
+                let mut tabs_x = header_rect.center().x;
+                if let Some(label) = &update_label {
+                    let pill_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            label.clone(),
+                            theme::update_pill_font(),
+                            theme::updates::GOLD_TEXT,
+                        )
+                        .size()
+                        .x
+                        .min(130.0)
+                        + 22.0;
+                    let actions_width = 3.0 * 28.0 + 2.0 * 6.0 + 25.0 + 34.0;
+                    tabs_x = tabs_x.min(
+                        header_rect.max.x
+                            - actions_width
+                            - 10.0
+                            - pill_width
+                            - 12.0
+                            - tabs_total_w / 2.0,
+                    );
+                }
+                let center_rect =
+                    Rect::from_center_size(pos2(tabs_x, mid_y), vec2(tabs_total_w, 48.0));
 
                 // Left Header: icons/iconinsidetheapp.svg (target_h = 28px, max_w = 180px)
                 let left_rect = Rect::from_min_max(
@@ -682,6 +712,33 @@ impl TelekinesisApp {
                         );
                         if add_resp.on_hover_text("Add Repack or Local Game").clicked() {
                             self.open_preflight_with(None);
+                        }
+
+                        if let Some(label) = &update_label {
+                            ui.add_space(10.0);
+                            let button = egui::Button::new(
+                                RichText::new(label)
+                                    .font(theme::update_pill_font())
+                                    .color(theme::updates::GOLD_TEXT),
+                            )
+                            .truncate()
+                            .min_size(vec2(0.0, 26.0))
+                            .fill(theme::updates::GOLD_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::updates::GOLD_BORDER))
+                            .corner_radius(theme::RADIUS_PILL);
+                            if ui
+                                .scope(|ui| {
+                                    ui.set_max_width(ui.available_width().min(152.0));
+                                    ui.spacing_mut().button_padding = vec2(11.0, 3.0);
+                                    ui.add(button)
+                                })
+                                .inner
+                                .on_hover_text(format!("{label} - view App Updates in Settings"))
+                                .clicked()
+                            {
+                                self.nav.push(NavRoute::Settings);
+                                self.scroll_to_app_updates = true;
+                            }
                         }
 
                         let drag_w = ui.available_width().max(0.0);
@@ -2883,6 +2940,13 @@ impl eframe::App for TelekinesisApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if matches!(
+            *self.backend.updates.state.borrow(),
+            updates::State::Relaunching
+        ) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.drain_events();
         self.art_cache.poll_decoded(&ctx);
         if !active_jobs(&self.jobs).is_empty() {

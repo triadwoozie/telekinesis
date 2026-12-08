@@ -14,6 +14,7 @@ pub mod registry;
 pub mod runners;
 pub mod snapshots;
 pub mod telemetry;
+pub mod updater;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

@@ -889,3 +889,158 @@ fn inno_setup_dependency_filter_and_defaults_and_staging_cleanup_work() {
     safe_delete_managed_dir(&cached_dir, &[staging]).unwrap();
     assert!(!cached_dir.exists());
 }
+
+#[test]
+fn updater_semver_comparison_works() {
+    use tk_core::updater::is_newer;
+
+    assert!(is_newer("v1.4.0", "1.4.0-rc.9").unwrap());
+    assert!(is_newer("1.4.0-rc.10", "1.4.0-rc.9").unwrap());
+    assert!(is_newer("v0.2.0", "0.1.9").unwrap());
+    assert!(!is_newer("0.1.0+build.2", "0.1.0+build.1").unwrap());
+    assert!(!is_newer("0.1.0", "0.2.0").unwrap());
+    for invalid in ["0.2", "vv0.2.0", "0.02.0", "0.2.0-01", "latest"] {
+        assert!(is_newer(invalid, "0.1.0").is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn updater_startup_setting_defaults_to_enabled_and_persists_opt_out() {
+    let defaults = Settings::with_defaults(PathBuf::from("/games"), PathBuf::from("/staging"));
+    let mut legacy = serde_json::to_value(&defaults).unwrap();
+    legacy.as_object_mut().unwrap().remove("auto_check_updates");
+    let mut settings: Settings = serde_json::from_value(legacy).unwrap();
+    assert!(settings.auto_check_updates);
+    settings.auto_check_updates = false;
+    let db = Database::open_in_memory().unwrap();
+    db.save_settings(&settings).unwrap();
+    assert!(!db.load_settings(defaults).unwrap().auto_check_updates);
+}
+
+#[test]
+fn updater_github_release_json_and_asset_selection_works() {
+    use tk_core::updater::parse_github_release_json;
+
+    let json = r###"{
+        "tag_name": "v0.2.0",
+        "name": "Telekinesis 0.2.0",
+        "body": "## Changes\n- Added pure-Rust in-app updater",
+        "published_at": "2026-12-08T12:00:00Z",
+        "html_url": "https://github.com/triadwoozie/telekinesis/releases/tag/v0.2.0",
+        "assets": [
+            {
+                "name": "../telekinesis-linux-x86_64.zip",
+                "browser_download_url": "https://example.com/invalid",
+                "size": 10240
+            },
+            {
+                "name": "telekinesis-linux-x86_64.tar.gz",
+                "browser_download_url": "https://example.com/telekinesis-linux-x86_64.tar.gz",
+                "size": 10240
+            },
+            {
+                "name": "telekinesis-linux-x86_64",
+                "browser_download_url": "https://example.com/telekinesis-linux-x86_64",
+                "size": 10240
+            },
+            {
+                "name": "telekinesis-windows-x86_64.zip",
+                "browser_download_url": "https://example.com/telekinesis-windows-x86_64.zip",
+                "size": 12288
+            },
+            {
+                "name": "SHA256SUMS",
+                "browser_download_url": "https://example.com/SHA256SUMS",
+                "size": 256
+            }
+        ]
+    }"###;
+
+    let linux_info = parse_github_release_json(json, "linux", "x86_64").unwrap();
+    assert_eq!(linux_info.version, "0.2.0");
+    assert_eq!(linux_info.title, "Telekinesis 0.2.0");
+    assert_eq!(
+        linux_info.published_at.as_deref(),
+        Some("2026-12-08T12:00:00Z")
+    );
+    assert!(linux_info.notes.starts_with("## Changes"));
+    assert_eq!(
+        linux_info.installable_asset().unwrap().name,
+        "telekinesis-linux-x86_64"
+    );
+    assert_eq!(
+        parse_github_release_json(json, "windows", "x86_64")
+            .unwrap()
+            .installable_asset()
+            .unwrap()
+            .name,
+        "telekinesis-windows-x86_64.zip"
+    );
+    assert_eq!(
+        parse_github_release_json(
+            &json.replace(
+                "telekinesis-windows-x86_64.zip",
+                "telekinesis-windows-x86_64.exe"
+            ),
+            "windows",
+            "x86_64",
+        )
+        .unwrap()
+        .installable_asset()
+        .unwrap()
+        .name,
+        "telekinesis-windows-x86_64.exe"
+    );
+    assert!(
+        parse_github_release_json(json, "linux", "aarch64")
+            .unwrap()
+            .asset
+            .is_none()
+    );
+}
+
+#[test]
+fn updater_sha256sums_verification_and_magic_validation_works() {
+    use sha2::{Digest, Sha256};
+    use tk_core::updater::{parse_sha256sums, validate_binary_magic, verify_sha256_file};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let payload_path = tmp.path().join("telekinesis-linux-x86_64");
+    let elf_bytes = b"\x7fELF\x02\x01\x01\x00dummy-payload";
+    std::fs::write(&payload_path, elf_bytes).unwrap();
+
+    let mut hasher = Sha256::new();
+    hasher.update(elf_bytes);
+    let expected_hex = format!("{:x}", hasher.finalize());
+
+    let wrong = "0".repeat(64);
+    let sums =
+        format!("{wrong}\r\n{wrong}  other-file\r\n{expected_hex} *./telekinesis-linux-x86_64\r\n");
+    assert_eq!(
+        parse_sha256sums(&sums, "telekinesis-linux-x86_64").as_deref(),
+        Some(expected_hex.as_str())
+    );
+    assert_eq!(parse_sha256sums(&sums, "missing-binary"), None);
+    assert_eq!(
+        parse_sha256sums(
+            &format!("{sums}{wrong}  telekinesis-linux-x86_64\n"),
+            "telekinesis-linux-x86_64"
+        ),
+        None
+    );
+    assert!(verify_sha256_file(&payload_path, &expected_hex).unwrap());
+    assert!(
+        !verify_sha256_file(
+            &payload_path,
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        )
+        .unwrap()
+    );
+
+    assert!(validate_binary_magic(elf_bytes, "linux"));
+    assert!(!validate_binary_magic(elf_bytes, "windows"));
+    assert!(validate_binary_magic(b"MZ\x90\x00pe-payload", "windows"));
+    assert!(!validate_binary_magic(b"MZ\x90\x00pe-payload", "linux"));
+    assert!(!validate_binary_magic(b"\x7fEL", "linux"));
+    assert!(!validate_binary_magic(b"M", "windows"));
+}

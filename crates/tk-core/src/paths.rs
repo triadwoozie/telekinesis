@@ -8,6 +8,7 @@ pub struct AppPaths {
     pub cache_dir: PathBuf,
     pub db_path: PathBuf,
     pub staging_dir: PathBuf,
+    pub updates_dir: PathBuf,
     pub art_dir: PathBuf,
     pub prefixes_dir: PathBuf,
     pub base_template_dir: PathBuf,
@@ -27,6 +28,13 @@ impl AppPaths {
             .as_ref()
             .map(|p| p.cache_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".telekinesis/cache"));
+        #[cfg(target_os = "windows")]
+        let updates_dir = directories::BaseDirs::new()
+            .map(|dirs| dirs.data_local_dir().join("Telekinesis").join("cache"))
+            .unwrap_or_else(|| cache_dir.clone())
+            .join("updates");
+        #[cfg(not(target_os = "windows"))]
+        let updates_dir = cache_dir.join("updates");
 
         let default_games_dir = directories::UserDirs::new()
             .map(|u| u.home_dir().join("Games"))
@@ -35,6 +43,7 @@ impl AppPaths {
         Self {
             db_path: data_dir.join("telekinesis.db"),
             staging_dir: cache_dir.join("staging"),
+            updates_dir,
             art_dir: cache_dir.join("art"),
             prefixes_dir: data_dir.join("prefixes"),
             base_template_dir: data_dir.join("prefixes").join("_base_template"),
