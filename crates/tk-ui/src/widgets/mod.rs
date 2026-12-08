@@ -601,84 +601,61 @@ pub fn dual_area_sparkline(
     title: &str,
     readout: &str,
 ) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, theme::RADIUS_INSET, theme::INSET_BG);
-    p.rect_stroke(
-        rect,
-        theme::RADIUS_INSET,
-        Stroke::new(1.0_f32, theme::BORDER),
-        StrokeKind::Inside,
-    );
+    let width = size.x.max(80.0);
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
 
-    let readout_galley = p.layout_no_wrap(
-        readout.to_string(),
-        FontId::monospace(12.5),
-        Color32::from_rgb(0xf0, 0xed, 0xe6),
-    );
-    let val_width = readout_galley.size().x;
-    p.galley(
-        pos2(rect.max.x - 10.0 - val_width, rect.min.y + 7.0),
-        readout_galley,
-        Color32::from_rgb(0xf0, 0xed, 0xe6),
-    );
-
-    let avail_w = (rect.width() - 20.0).max(40.0);
-    let title_w = (avail_w - val_width - 12.0).max(24.0);
-    let title_clip = Rect::from_min_max(
-        pos2(rect.min.x + 10.0, rect.min.y + 4.0),
-        pos2(rect.min.x + 10.0 + title_w, rect.min.y + 24.0),
-    );
-    let title_galley = p.layout(
-        title.to_string(),
-        FontId::proportional(12.5),
-        Color32::from_rgb(0xb4, 0xb4, 0xbc),
-        title_w,
-    );
-    p.with_clip_rect(title_clip).galley(
-        pos2(rect.min.x + 10.0, rect.min.y + 7.0),
-        title_galley,
-        Color32::from_rgb(0xb4, 0xb4, 0xbc),
-    );
-
-    let inner_rect = Rect::from_min_max(
-        pos2(rect.min.x + 2.0, rect.min.y + 24.0),
-        pos2(rect.max.x - 2.0, rect.max.y - 2.0),
-    );
-    let plot_rect = inner_rect.shrink2(vec2(8.0, 6.0));
-    if plot_rect.width() <= 8.0 || plot_rect.height() <= 10.0 {
-        return;
-    }
-
-    let max_val = primary
-        .iter()
-        .chain(secondary.iter())
-        .copied()
-        .fold(1.0_f32, f32::max);
-
-    let grid_stroke = Stroke::new(
-        1.0_f32,
-        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14),
-    );
-    let y_top = plot_rect.min.y + 4.0;
-    let y_bot = plot_rect.max.y - 4.0;
-    let y_mid = (y_top + y_bot) * 0.5;
-    for y in [y_top, y_mid, y_bot] {
-        p.line_segment(
-            [pos2(plot_rect.min.x, y), pos2(plot_rect.max.x - 4.0, y)],
-            grid_stroke,
+        // 20.0px header row above the chart box
+        ui.allocate_ui_with_layout(
+            vec2(width, 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(12.5)
+                        .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(readout)
+                            .font(FontId::monospace(12.5))
+                            .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                    );
+                });
+            },
         );
-    }
-    p.text(
-        pos2(plot_rect.min.x + 2.0, plot_rect.min.y),
-        Align2::LEFT_TOP,
-        format!("{max_val:.1} MB/s"),
-        FontId::monospace(10.5),
-        Color32::from_rgb(0x7e, 0x80, 0x8a),
-    );
+        ui.add_space(6.0);
 
-    draw_series(p, plot_rect, secondary, max_val, secondary_color);
-    draw_series(p, plot_rect, primary, max_val, primary_color);
+        // 56.0px-tall rounded chart box (#16171a fill, 1px #2e3036 border)
+        let (graph_rect, _) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(
+            graph_rect,
+            CornerRadius::same(8),
+            Color32::from_rgb(0x16, 0x17, 0x1a),
+        );
+        p.rect_stroke(
+            graph_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+            StrokeKind::Inside,
+        );
+
+        let plot_rect = graph_rect.shrink2(vec2(4.0, 6.0));
+        if plot_rect.width() <= 8.0 || plot_rect.height() <= 8.0 {
+            return;
+        }
+        let max_val = primary
+            .iter()
+            .chain(secondary.iter())
+            .copied()
+            .fold(1.0_f32, f32::max);
+
+        let clipped = p.with_clip_rect(graph_rect.shrink(1.0));
+        draw_series(&clipped, plot_rect, secondary, max_val, secondary_color);
+        draw_series(&clipped, plot_rect, primary, max_val, primary_color);
+    });
 }
 
 fn catmull_rom(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
@@ -749,17 +726,5 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
         }
     }
     p.add(Shape::mesh(mesh));
-    p.add(Shape::line(
-        smooth_pts.clone(),
-        Stroke::new(1.75_f32, color),
-    ));
-
-    if let Some(&end_pt) = smooth_pts.last() {
-        p.circle_filled(
-            end_pt,
-            5.5,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 64),
-        );
-        p.circle_filled(end_pt, 3.5, color);
-    }
+    p.add(Shape::line(smooth_pts, Stroke::new(1.5_f32, color)));
 }

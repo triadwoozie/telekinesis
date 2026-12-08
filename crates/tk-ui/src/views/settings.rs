@@ -147,17 +147,22 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 ("Russian", "russian"),
                                 ("French", "french"),
                                 ("German", "german"),
-                                ("Spanish (Spain)", "spanish"),
+                                ("Spanish", "spanish"),
                                 ("Spanish (Latin America)", "spanish-latin"),
                                 ("Italian", "italian"),
                                 ("Portuguese (Brazil)", "portuguese-brazil"),
-                                ("Korean", "korean"),
-                                ("Chinese (Simplified)", "chinese-simplified"),
-                                ("Chinese (Traditional)", "chinese-traditional"),
                                 ("Polish", "polish"),
+                                ("Korean", "korean"),
+                                ("Simplified Chinese", "chinese-simplified"),
+                                ("Traditional Chinese", "chinese-traditional"),
                                 ("Arabic", "arabic"),
                                 ("Turkish", "turkish"),
+                                ("Czech", "czech"),
+                                ("Dutch", "dutch"),
+                                ("Hungarian", "hungarian"),
+                                ("Thai", "thai"),
                                 ("Ukrainian", "ukrainian"),
+                                ("Swedish", "swedish"),
                             ];
                             let mut selected_codes: Vec<String> = app
                                 .preferred_lang_buf
@@ -784,6 +789,7 @@ fn render_app_updates(app: &mut TelekinesisApp, ui: &mut Ui) {
                 update_badge(ui, &state)
             });
         });
+        ui.add_space(10.0);
         if widgets::toggle_switch(
             ui,
             &mut app.settings.auto_check_updates,
@@ -798,6 +804,7 @@ fn render_app_updates(app: &mut TelekinesisApp, ui: &mut Ui) {
             app.settings.auto_check_updates = !app.settings.auto_check_updates;
             app.toast_text = Some(format!("Could not save update settings: {err}"));
         }
+        ui.add_space(10.0);
 
         if let Some(info) = state.release() {
             release_notes(ui, info);

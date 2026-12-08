@@ -48,6 +48,27 @@ pub fn install_status_verb(stage: InstallStage, elapsed_secs: f64) -> &'static s
     pool[idx]
 }
 
+/// Ping-pong ellipsis sequence (`"."` -> `".."` -> `"..."` -> `".."`) at `450 ms` per step.
+pub fn ping_pong_ellipsis(elapsed_secs: f64) -> &'static str {
+    const DOTS: [&str; 4] = [".", "..", "...", ".."];
+    let step = ((elapsed_secs.max(0.0) / 0.45).floor() as usize) % DOTS.len();
+    DOTS[step]
+}
+
+/// Formats the rotating stage verb with animated ping-pong trailing dots when active.
+pub fn format_install_verb_animated(
+    stage: InstallStage,
+    elapsed_secs: f64,
+    active: bool,
+) -> String {
+    let verb = install_status_verb(stage, elapsed_secs);
+    if active {
+        format!("{verb}{}", ping_pong_ellipsis(elapsed_secs))
+    } else {
+        format!("{verb}...")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +98,19 @@ mod tests {
         assert_eq!(
             install_status_verb(InstallStage::VerifyingBins, 20.1),
             "Shielding"
+        );
+    }
+
+    #[test]
+    fn ping_pong_ellipsis_cycles_dots_at_450ms_steps() {
+        assert_eq!(ping_pong_ellipsis(0.0), ".");
+        assert_eq!(ping_pong_ellipsis(0.50), "..");
+        assert_eq!(ping_pong_ellipsis(0.95), "...");
+        assert_eq!(ping_pong_ellipsis(1.40), "..");
+        assert_eq!(ping_pong_ellipsis(1.85), ".");
+        assert_eq!(
+            format_install_verb_animated(InstallStage::Downloading, 0.50, true),
+            "Divining.."
         );
     }
 }

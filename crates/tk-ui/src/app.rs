@@ -596,6 +596,7 @@ impl TelekinesisApp {
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn load_hero_texture(
         &mut self,
         ctx: &egui::Context,
@@ -607,6 +608,25 @@ impl TelekinesisApp {
             ctx,
             &game.game_id,
             ArtKind::Hero,
+            path,
+        )
+    }
+
+    pub(crate) fn load_banner_texture(
+        &mut self,
+        ctx: &egui::Context,
+        game: &GameEntry,
+    ) -> Option<egui::TextureHandle> {
+        let path = game
+            .hero_path
+            .as_ref()
+            .filter(|p| p.exists())
+            .or_else(|| game.cover_path.as_ref().filter(|p| p.exists()))?;
+        self.art_cache.get_or_request(
+            &self.backend.rt_handle,
+            ctx,
+            &game.game_id,
+            ArtKind::Banner,
             path,
         )
     }
@@ -766,8 +786,14 @@ impl TelekinesisApp {
                             .rect_filled(div_rect, CornerRadius::ZERO, theme::BORDER);
                         ui.add_space(12.0);
 
+                        let add_galley = ui.painter().layout_no_wrap(
+                            "Add a Game".to_string(),
+                            egui::FontId::proportional(12.5),
+                            Color32::from_rgb(0x14, 0x14, 0x16),
+                        );
+                        let add_w = 12.0 + 12.0 + 6.0 + add_galley.size().x + 12.0;
                         let (add_rect, add_resp) =
-                            ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+                            ui.allocate_exact_size(vec2(add_w, 34.0), Sense::click());
                         let add_bg = if add_resp.hovered() {
                             Color32::from_rgb(0xd9, 0xaa, 0x32)
                         } else {
@@ -775,18 +801,30 @@ impl TelekinesisApp {
                         };
                         let ap = ui.painter();
                         ap.rect_filled(add_rect, CornerRadius::same(8), add_bg);
-                        let ac = add_rect.center();
+                        let plus_cx = add_rect.min.x + 12.0 + 6.0;
+                        let plus_cy = add_rect.center().y;
                         let plus_stroke =
                             Stroke::new(1.75_f32, Color32::from_rgb(0x14, 0x14, 0x16));
                         ap.line_segment(
-                            [pos2(ac.x - 7.0, ac.y), pos2(ac.x + 7.0, ac.y)],
+                            [pos2(plus_cx - 6.0, plus_cy), pos2(plus_cx + 6.0, plus_cy)],
                             plus_stroke,
                         );
                         ap.line_segment(
-                            [pos2(ac.x, ac.y - 7.0), pos2(ac.x, ac.y + 7.0)],
+                            [pos2(plus_cx, plus_cy - 6.0), pos2(plus_cx, plus_cy + 6.0)],
                             plus_stroke,
                         );
-                        if add_resp.on_hover_text("Add Repack or Local Game").clicked() {
+                        ap.galley(
+                            pos2(
+                                add_rect.min.x + 12.0 + 12.0 + 6.0,
+                                add_rect.center().y - add_galley.size().y * 0.5,
+                            ),
+                            add_galley,
+                            Color32::from_rgb(0x14, 0x14, 0x16),
+                        );
+                        if add_resp
+                            .on_hover_text("Add Repack, Steam, or Local Game")
+                            .clicked()
+                        {
                             self.open_preflight_with(None);
                         }
 
@@ -841,7 +879,6 @@ impl TelekinesisApp {
         }
         let ease = 1.0 - (1.0 - drawer_t).powi(3);
         let current_w = (340.0 * ease).round().max(1.0);
-        let slide_offset_x = (1.0 - ease) * 340.0;
 
         egui::Panel::right("tk_inspector_dock")
             .exact_size(current_w)
@@ -852,10 +889,11 @@ impl TelekinesisApp {
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
             .show_inside(root_ui, |ui| {
-                let panel_clip = ui.clip_rect().intersect(ui.max_rect());
-                let inner_rect = ui.max_rect().translate(vec2(slide_offset_x, 0.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
-                    ui.set_clip_rect(panel_clip);
+                let drawer_clip = ui.clip_rect().intersect(ui.max_rect());
+                let fixed_inner =
+                    Rect::from_min_size(ui.max_rect().min, vec2(308.0, ui.max_rect().height()));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(fixed_inner), |ui| {
+                    ui.set_clip_rect(drawer_clip);
                     ui.multiply_opacity(ease);
                     ui.set_width(308.0);
                     ui.horizontal(|ui| {
@@ -877,6 +915,9 @@ impl TelekinesisApp {
                         .clicked()
                         {
                             self.inspector_tab = InspectorTab::Achievements;
+                            if let Some(gid) = self.inspector_game_id.clone() {
+                                self.send_cmd(BackendCommand::LoadGameDetails { game_id: gid });
+                            }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if widgets::icon_button(
@@ -1920,9 +1961,9 @@ impl TelekinesisApp {
                                             ui,
                                             &dl_vec,
                                             &wr_vec,
-                                            vec2(full_w, 86.0),
+                                            vec2(full_w, 82.0),
+                                            Color32::from_rgb(0xde, 0xb0, 0x32),
                                             theme::ACCENT_PRIMARY,
-                                            theme::ACCENT_TELEMETRY,
                                             "Download / Unpack",
                                             &format!(
                                                 "{:.1} / {:.1} MB/s",
@@ -1935,10 +1976,10 @@ impl TelekinesisApp {
                                             ui,
                                             &ul_vec,
                                             &[],
-                                            vec2(full_w, 86.0),
-                                            theme::STATUS_OK,
-                                            theme::STATUS_OK,
-                                            "Upload",
+                                            vec2(full_w, 82.0),
+                                            Color32::from_rgb(0x4e, 0xa6, 0x7a),
+                                            Color32::from_rgb(0x4e, 0xa6, 0x7a),
+                                            "Upload (Active / Seed)",
                                             &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
                                         );
 
@@ -2205,12 +2246,14 @@ impl TelekinesisApp {
                     });
                     ui.add_space(12.0);
 
-                    // Centered vertical progress block: 44x44 spoon + rotating verb + 8px bar
+                    // Centered vertical progress block: 68x68 spoon + rotating verb + 8px bar
                     ui.vertical_centered(|ui| {
-                        widgets::spoon_anim::render_spoon_widget(ui, 44.0, is_active);
+                        widgets::spoon_anim::render_spoon_widget(ui, 68.0, is_active);
                         ui.add_space(8.0);
 
-                        let verb = widgets::install_verbs::install_status_verb(job.stage, elapsed);
+                        let verb = widgets::install_verbs::format_install_verb_animated(
+                            job.stage, elapsed, is_active,
+                        );
                         let pulse = if is_active {
                             0.70 + 0.30 * ((elapsed as f32 * 3.0).sin() * 0.5 + 0.5)
                         } else {
@@ -2224,7 +2267,7 @@ impl TelekinesisApp {
                         );
                         let mut job_line = egui::text::LayoutJob::default();
                         job_line.append(
-                            &format!("{verb}..."),
+                            &verb,
                             0.0,
                             egui::TextFormat {
                                 font_id: egui::FontId::proportional(13.5),
@@ -2469,6 +2512,124 @@ impl TelekinesisApp {
 
     fn render_preflight_modal(&mut self, ctx: &egui::Context) {
         crate::views::install_modal::render_install_modal(self, ctx);
+        self.render_remove_game_modal(ctx);
+    }
+
+    fn render_remove_game_modal(&mut self, ctx: &egui::Context) {
+        let Some((game_id, _)) = self.quick_delete_confirm.clone() else {
+            return;
+        };
+        let game_title = self
+            .games
+            .iter()
+            .find(|g| g.game_id == game_id)
+            .map(|g| g.title.clone())
+            .unwrap_or_else(|| "this game".to_string());
+
+        let offset_y = modal_backdrop_and_offset(ctx, "remove_game_modal");
+        let mut keep_open = true;
+        egui::Window::new("Remove Game")
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
+            .max_width(420.0)
+            .frame(
+                Frame::new()
+                    .fill(theme::CARD_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(theme::RADIUS_CARD)
+                    .inner_margin(Margin::same(24)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(372.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Remove {game_title}"))
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(ui, vec2(26.0, 26.0), false, "Close", icons::X)
+                            .clicked()
+                        {
+                            keep_open = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Choose whether to remove only the Telekinesis library entry or also delete the game folder and prefix from disk.",
+                        )
+                        .size(12.0)
+                        .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(16.0);
+
+                let full_w = ui.available_width();
+                // 1. Remove Entry Only (#28292e, 1px #2e3036, 34px height)
+                let (entry_rect, entry_resp) =
+                    ui.allocate_exact_size(vec2(full_w, 34.0), Sense::click());
+                let entry_bg = if entry_resp.hovered() {
+                    Color32::from_rgb(0x34, 0x35, 0x3c)
+                } else {
+                    Color32::from_rgb(0x28, 0x29, 0x2e)
+                };
+                ui.painter().rect(
+                    entry_rect,
+                    CornerRadius::same(8),
+                    entry_bg,
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    entry_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Remove Entry Only",
+                    theme::body_font(),
+                    Color32::from_rgb(0xf0, 0xed, 0xe6),
+                );
+                if entry_resp.clicked() {
+                    self.send_cmd(BackendCommand::RemoveGameEntryOnly {
+                        game_id: game_id.clone(),
+                    });
+                    if self.inspector_game_id.as_deref() == Some(game_id.as_str()) {
+                        self.right_dock_open = false;
+                        self.inspector_game_id = None;
+                    }
+                    keep_open = false;
+                }
+
+                ui.add_space(8.0);
+                // 2. Delete Entry & Files (#96443a destructive, 34px height)
+                if widgets::coral_destructive_button(ui, "Delete Entry & Files", full_w, 34.0)
+                    .clicked()
+                {
+                    self.send_cmd(BackendCommand::QuickDeleteGame {
+                        game_id: game_id.clone(),
+                        delete_disk_files: true,
+                    });
+                    if self.inspector_game_id.as_deref() == Some(game_id.as_str()) {
+                        self.right_dock_open = false;
+                        self.inspector_game_id = None;
+                    }
+                    keep_open = false;
+                }
+
+                ui.add_space(8.0);
+                if widgets::secondary_button(ui, None, "Cancel", Some(full_w), 30.0).clicked() {
+                    keep_open = false;
+                }
+            });
+        if !keep_open {
+            self.quick_delete_confirm = None;
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -3205,64 +3366,120 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     let elapsed = ui.ctx().input(|i| i.time);
     let is_active = !job.stage.is_terminal() && job.stage != InstallStage::Paused;
 
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(rect, theme::RADIUS_COVER, theme::CARD_BG);
-        p.rect_stroke(
-            rect,
-            theme::RADIUS_COVER,
-            Stroke::new(1.0_f32, theme::BORDER),
-            StrokeKind::Inside,
-        );
+    let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(8),
+        Color32::from_rgb(0x1e, 0x1f, 0x22),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+        StrokeKind::Inside,
+    );
 
-        let overlay_rect = Rect::from_center_size(rect.center(), vec2(width - 16.0, 96.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_rect), |ui| {
-            ui.vertical_centered(|ui| {
-                widgets::spoon_anim::render_spoon_widget(ui, 28.0, is_active);
-                ui.add_space(6.0);
-                let verb = widgets::install_verbs::install_status_verb(job.stage, elapsed);
-                let pill_text = format!("{verb}... {:.0}%", job.progress * 100.0);
-                widgets::status_pill(ui, &pill_text, theme::GOLD_TINT_BG, theme::ACCENT_TELEMETRY);
-                ui.add_space(6.0);
-                if widgets::secondary_button(ui, None, "Cancel", None, 22.0).clicked() {
-                    cancel_clicked = true;
-                }
-            });
-        });
+    let inner = rect.shrink(12.0);
+    // Bottom footer area (title + 6px gap + 5px progress bar, 10px above bottom edge)
+    let bar_h = 5.0_f32;
+    let footer_h = 18.0 + 6.0 + bar_h;
+    let footer_rect = Rect::from_min_max(
+        pos2(inner.min.x, rect.max.y - 10.0 - footer_h),
+        pos2(inner.max.x, rect.max.y - 10.0),
+    );
 
-        let bar = Rect::from_min_max(
-            pos2(rect.min.x + 1.0, rect.max.y - 5.0),
-            pos2(rect.max.x - 1.0, rect.max.y - 1.0),
-        );
-        ui.painter()
-            .rect_filled(bar, CornerRadius::ZERO, theme::TRACK_BG);
-        let fill_w = bar.width() * job.progress.clamp(0.0, 1.0);
-        if fill_w > 0.5 {
-            ui.painter().rect_filled(
-                Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
-                CornerRadius::ZERO,
-                theme::ACCENT_PRIMARY,
+    // Upper-middle area: 56x56 spoon + 10px + verb pill + 10px + 84x28 Cancel button
+    let upper_rect = Rect::from_min_max(inner.min, pos2(inner.max.x, footer_rect.min.y - 8.0));
+    let content_h = 56.0 + 10.0 + 24.0 + 10.0 + 28.0;
+    let top_y = (upper_rect.center().y - content_h * 0.5).max(upper_rect.min.y);
+    let center_block = Rect::from_min_max(
+        pos2(upper_rect.min.x, top_y),
+        pos2(upper_rect.max.x, upper_rect.max.y),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(center_block), |ui| {
+        ui.vertical_centered(|ui| {
+            widgets::spoon_anim::render_spoon_widget(ui, 56.0, is_active);
+            ui.add_space(10.0);
+
+            let verb =
+                widgets::install_verbs::format_install_verb_animated(job.stage, elapsed, is_active);
+            let pill_text = format!("{verb} {:.0}%", job.progress * 100.0);
+            let pill_galley = ui.painter().layout_no_wrap(
+                pill_text,
+                egui::FontId::proportional(12.0),
+                Color32::from_rgb(0xde, 0xb0, 0x32),
             );
-        }
+            let pill_w = (pill_galley.size().x + 20.0).min(upper_rect.width());
+            let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, 24.0), Sense::hover());
+            ui.painter().rect(
+                pill_rect,
+                CornerRadius::same(255),
+                Color32::from_rgb(0x25, 0x22, 0x16),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x59, 0x43, 0x1b)),
+                StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                pos2(
+                    pill_rect.center().x - pill_galley.size().x * 0.5,
+                    pill_rect.center().y - pill_galley.size().y * 0.5,
+                ),
+                pill_galley,
+                Color32::from_rgb(0xde, 0xb0, 0x32),
+            );
 
-        ui.add_space(6.0);
+            ui.add_space(10.0);
+            let (cancel_rect, cancel_resp) =
+                ui.allocate_exact_size(vec2(84.0, 28.0), Sense::click());
+            let cancel_bg = if cancel_resp.hovered() {
+                Color32::from_rgb(0x96, 0x44, 0x3a)
+            } else {
+                Color32::from_rgb(0x28, 0x29, 0x2e)
+            };
+            ui.painter()
+                .rect_filled(cancel_rect, CornerRadius::same(6), cancel_bg);
+            ui.painter().text(
+                cancel_rect.center(),
+                Align2::CENTER_CENTER,
+                "Cancel",
+                egui::FontId::proportional(12.0),
+                Color32::from_rgb(0xf0, 0xed, 0xe6),
+            );
+            if cancel_resp.clicked() {
+                cancel_clicked = true;
+            }
+        });
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_width(footer_rect.width());
         ui.add(
             egui::Label::new(
                 RichText::new(&job.title)
-                    .size(13.0)
+                    .size(12.5)
                     .strong()
-                    .color(theme::TEXT_PRIMARY),
+                    .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
             )
             .truncate(),
         );
-        ui.label(
-            RichText::new(format!("Installing {:.0}%", job.progress * 100.0))
-                .size(11.0)
-                .color(theme::ACCENT_TELEMETRY),
+        ui.add_space(6.0);
+        let (bar_rect, _) =
+            ui.allocate_exact_size(vec2(footer_rect.width(), bar_h), Sense::hover());
+        ui.painter().rect_filled(
+            bar_rect,
+            CornerRadius::same(3),
+            Color32::from_rgb(0x16, 0x17, 0x1a),
         );
+        let fill_w = bar_rect.width() * job.progress.clamp(0.0, 1.0);
+        if fill_w > 0.5 {
+            ui.painter().rect_filled(
+                Rect::from_min_size(bar_rect.min, vec2(fill_w.max(5.0), bar_h)),
+                CornerRadius::same(3),
+                Color32::from_rgb(0xc9, 0x9a, 0x26),
+            );
+        }
     });
+
     cancel_clicked
 }
 

@@ -1255,3 +1255,118 @@ fn remove_game_entry_only_preserves_install_dir_and_clears_db_and_art() {
     assert!(!snapshots_dir.join("g-remove-test").exists());
     assert!(game_file.exists(), "install_dir files must be preserved");
 }
+
+#[test]
+fn fitgirl_all_20_languages_and_suffixes_match() {
+    use tk_core::classifier::classify_torrent_file;
+
+    let cases = [
+        ("english", "fg-selective-english.bin"),
+        ("japanese", "fg-selective-japanese-vo.bin"),
+        ("russian", "fg-selective-russian.bin"),
+        ("french", "fg-selective-french-text.bin"),
+        ("german", "fg-selective-german.bin"),
+        ("spanish", "fg-selective-spanish.bin"),
+        ("italian", "fg-selective-italian.bin"),
+        ("portuguese-brazil", "fg-selective-brazilian.bin"),
+        ("polish", "fg-selective-polish.bin"),
+        ("korean", "fg-selective-korean.bin"),
+        ("chinese-simplified", "fg-selective-schinese.bin"),
+        ("chinese-traditional", "fg-selective-tchinese.bin"),
+        ("arabic", "fg-selective-arabic.bin"),
+        ("turkish", "fg-selective-turkish.bin"),
+        ("czech", "fg-selective-czech.bin"),
+        ("dutch", "fg-selective-dutch.bin"),
+        ("hungarian", "fg-selective-hungarian.bin"),
+        ("thai", "fg-selective-thai.bin"),
+        ("ukrainian", "fg-selective-ukrainian.bin"),
+        ("swedish", "fg-selective-swedish.bin"),
+    ];
+    for (pref, file) in cases {
+        let classified = classify_torrent_file(0, file, 1024, &[pref.to_string()]);
+        assert!(classified.selected, "expected {pref} to auto-select {file}");
+    }
+}
+
+#[test]
+fn steam_emulator_achievement_scanning_across_goldberg_codex_rune_works() {
+    use tk_core::achievements::scan_game_achievements;
+    use tk_core::{GamePlatform, InstallOrigin, LinuwuxConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let install_dir = tmp.path().join("MyGame");
+    let prefix_dir = tmp.path().join("prefixes/g-ach");
+    let drive_c = prefix_dir.join("pfx/drive_c");
+    std::fs::create_dir_all(install_dir.join("steam_settings")).unwrap();
+    std::fs::create_dir_all(drive_c.join("users/steamuser/AppData/Roaming/GSE Saves/1091500"))
+        .unwrap();
+    std::fs::create_dir_all(drive_c.join("users/Public/Documents/Steam/RUNE/1091500")).unwrap();
+
+    // Auto-resolve AppID via steam_appid.txt even when game.steam_app_id is None
+    std::fs::write(install_dir.join("steam_appid.txt"), "1091500\n").unwrap();
+    std::fs::write(
+        install_dir.join("steam_settings/achievements.json"),
+        r#"[{"name":"ACH_CODEX_1","displayName":"Night City Legend","description":"Reach street cred 50"}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        drive_c.join("users/steamuser/AppData/Roaming/GSE Saves/1091500/achievements.json"),
+        r#"{"ACH_GBE_1":{"earned":true,"earned_time":1700000000,"displayName":"First Blood"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        drive_c.join("users/Public/Documents/Steam/RUNE/1091500/achievements.ini"),
+        "[ACH_CODEX_1]\nAchieved=1\nUnlockTime=1700001000\n",
+    )
+    .unwrap();
+
+    let game = GameEntry {
+        game_id: "g-ach".to_string(),
+        title: "MyGame".to_string(),
+        exe_path: install_dir.join("game.exe"),
+        install_dir,
+        prefix_path: prefix_dir,
+        steam_app_id: None,
+        cover_path: None,
+        hero_path: None,
+        runner_id: "Proton-CachyOS".to_string(),
+        fsr4_mode: Fsr4Mode::Off,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: false,
+        gamescope_args: String::new(),
+        mangohud_enabled: false,
+        mangohud_config: String::new(),
+        playtime_seconds: 0,
+        last_played_at: None,
+        file_version: None,
+        is_running: false,
+        platform: GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
+        linuwux_config: LinuwuxConfig::default(),
+        install_origin: InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
+        working_dir: None,
+    };
+
+    let found = scan_game_achievements(&game);
+    let gbe = found
+        .iter()
+        .find(|a| a.achievement_key == "ACH_GBE_1")
+        .expect("Goldberg achievement should be scanned from pfx/drive_c");
+    assert_eq!(gbe.display_name, "First Blood");
+
+    let rune = found
+        .iter()
+        .find(|a| a.achievement_key == "ACH_CODEX_1")
+        .expect("RUNE achievement should be scanned and enriched");
+    assert_eq!(rune.display_name, "Night City Legend");
+    assert_eq!(rune.description.as_deref(), Some("Reach street cred 50"));
+}

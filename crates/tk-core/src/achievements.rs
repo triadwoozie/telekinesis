@@ -302,39 +302,133 @@ fn collect_appid_dirs(base: &Path, app_id: Option<u32>, out: &mut Vec<PathBuf>) 
     }
 }
 
+/// Loads achievement metadata (`key -> (display_name, description)`) from
+/// `steam_settings/achievements.json` (array or object schema) so emulator `.ini`
+/// unlocks can display human-readable names and descriptions.
+fn load_steam_settings_metadata(
+    install_dir: &Path,
+) -> std::collections::HashMap<String, (Option<String>, Option<String>)> {
+    let mut map = std::collections::HashMap::new();
+    let path = install_dir.join("steam_settings/achievements.json");
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return map;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return map;
+    };
+    let extract = |obj: &serde_json::Map<String, Value>| -> (Option<String>, Option<String>) {
+        let name = obj
+            .get("displayName")
+            .or_else(|| obj.get("display_name"))
+            .or_else(|| obj.get("name"))
+            .and_then(|v| {
+                v.as_str().or_else(|| {
+                    v.as_object()
+                        .and_then(|m| m.get("english").or_else(|| m.values().next()))
+                        .and_then(|s| s.as_str())
+                })
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let desc = obj
+            .get("description")
+            .or_else(|| obj.get("desc"))
+            .and_then(|v| {
+                v.as_str().or_else(|| {
+                    v.as_object()
+                        .and_then(|m| m.get("english").or_else(|| m.values().next()))
+                        .and_then(|s| s.as_str())
+                })
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        (name, desc)
+    };
+
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(obj) = item.as_object()
+                    && let Some(key) = obj
+                        .get("name")
+                        .or_else(|| obj.get("id"))
+                        .or_else(|| obj.get("key"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    map.insert(key.to_string(), extract(obj));
+                }
+            }
+        }
+        Value::Object(obj_map) => {
+            for (key, item) in obj_map {
+                if let Some(obj) = item.as_object() {
+                    map.insert(key, extract(obj));
+                }
+            }
+        }
+        _ => {}
+    }
+    map
+}
+
 /// Scans Wine/Proton prefix, native Linux save dirs, and game-local Steam emu files
 /// for unlocked achievements.
 pub fn scan_game_achievements(game: &GameEntry) -> Vec<ParsedAchievement> {
     let mut candidate_files: Vec<(PathBuf, &'static str)> = Vec::new();
     let mut appid_dirs = Vec::new();
 
-    // 1. Wine/Proton prefix paths (Goldberg / gbe_fork)
-    if !game.prefix_path.as_os_str().is_empty() {
-        let roaming = game
-            .prefix_path
-            .join("drive_c/users/steamuser/AppData/Roaming");
-        collect_appid_dirs(
-            &roaming.join("GSE Saves"),
-            game.steam_app_id,
-            &mut appid_dirs,
-        );
-        collect_appid_dirs(
-            &roaming.join("Goldberg SteamEmu Saves"),
-            game.steam_app_id,
-            &mut appid_dirs,
-        );
+    let effective_app_id = game.steam_app_id.or_else(|| {
+        (!game.install_dir.as_os_str().is_empty())
+            .then(|| crate::steam_import::detect_local_steam_appid(&game.install_dir))
+            .flatten()
+    });
 
-        // CODEX / RUNE / EMPRESS / FLT / TENOKE / SmartSteamEmu under Public Documents/Steam/*/<appid>
-        let public_steam = game
-            .prefix_path
-            .join("drive_c/users/Public/Documents/Steam");
-        if let Ok(emu_dirs) = std::fs::read_dir(&public_steam) {
-            for entry in emu_dirs.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    collect_appid_dirs(&p, game.steam_app_id, &mut appid_dirs);
+    // 1. Wine/Proton prefix paths (check both `prefix_path` and `prefix_path/pfx`)
+    if !game.prefix_path.as_os_str().is_empty() {
+        let mut drive_c_roots = Vec::new();
+        for pfx_candidate in [game.prefix_path.clone(), game.prefix_path.join("pfx")] {
+            let dc = pfx_candidate.join("drive_c");
+            if dc.is_dir() && !drive_c_roots.contains(&dc) {
+                drive_c_roots.push(dc);
+            }
+        }
+        for drive_c in drive_c_roots {
+            let roaming = drive_c.join("users/steamuser/AppData/Roaming");
+            collect_appid_dirs(
+                &roaming.join("GSE Saves"),
+                effective_app_id,
+                &mut appid_dirs,
+            );
+            collect_appid_dirs(
+                &roaming.join("Goldberg SteamEmu Saves"),
+                effective_app_id,
+                &mut appid_dirs,
+            );
+            collect_appid_dirs(
+                &roaming.join("SmartSteamEmu"),
+                effective_app_id,
+                &mut appid_dirs,
+            );
+
+            // CODEX / RUNE / EMPRESS / FLT / TENOKE / SmartSteamEmu under Public Documents/Steam/*/<appid>
+            let public_steam = drive_c.join("users/Public/Documents/Steam");
+            if let Ok(emu_dirs) = std::fs::read_dir(&public_steam) {
+                for entry in emu_dirs.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        collect_appid_dirs(&p, effective_app_id, &mut appid_dirs);
+                    }
                 }
             }
+            collect_appid_dirs(
+                &drive_c.join("users/Public/Documents/EMPRESS"),
+                effective_app_id,
+                &mut appid_dirs,
+            );
         }
     }
 
@@ -342,12 +436,12 @@ pub fn scan_game_achievements(game: &GameEntry) -> Vec<ParsedAchievement> {
     if let Some(data_dir) = dirs_data_home() {
         collect_appid_dirs(
             &data_dir.join("GSE Saves"),
-            game.steam_app_id,
+            effective_app_id,
             &mut appid_dirs,
         );
         collect_appid_dirs(
             &data_dir.join("Goldberg SteamEmu Saves"),
-            game.steam_app_id,
+            effective_app_id,
             &mut appid_dirs,
         );
     }
@@ -358,15 +452,27 @@ pub fn scan_game_achievements(game: &GameEntry) -> Vec<ParsedAchievement> {
         candidate_files.push((dir.join("user_stats.ini"), "steam_emu"));
     }
 
-    // 3. Game-local steam_settings / achievements files
-    if !game.install_dir.as_os_str().is_empty() {
+    // 3. Game-local steam_settings / Profile / achievements files
+    let schema_meta = if !game.install_dir.as_os_str().is_empty() {
+        let profile_dir = game.install_dir.join("Profile");
+        if let Ok(entries) = std::fs::read_dir(&profile_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    candidate_files.push((p.join("achievements.ini"), "local_profile"));
+                }
+            }
+        }
         candidate_files.push((
             game.install_dir.join("steam_settings/achievements.json"),
             "steam_settings",
         ));
         candidate_files.push((game.install_dir.join("achievements.json"), "local"));
         candidate_files.push((game.install_dir.join("achievements.ini"), "local"));
-    }
+        load_steam_settings_metadata(&game.install_dir)
+    } else {
+        std::collections::HashMap::new()
+    };
 
     let mut seen_keys = HashSet::new();
     let mut results = Vec::new();
@@ -380,7 +486,19 @@ pub fn scan_game_achievements(game: &GameEntry) -> Vec<ParsedAchievement> {
         } else {
             parse_achievements_ini(&content, source)
         };
-        for ach in parsed {
+        for mut ach in parsed {
+            if let Some((meta_name, meta_desc)) = schema_meta.get(&ach.achievement_key) {
+                if ach.display_name == ach.achievement_key
+                    && let Some(n) = meta_name
+                {
+                    ach.display_name = n.clone();
+                }
+                if ach.description.is_none()
+                    && let Some(d) = meta_desc
+                {
+                    ach.description = Some(d.clone());
+                }
+            }
             if seen_keys.insert(ach.achievement_key.clone()) {
                 results.push(ach);
             }

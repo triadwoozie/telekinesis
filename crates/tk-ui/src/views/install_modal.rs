@@ -109,10 +109,10 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
     };
     let modal_h = if is_resolved {
         (screen.height() - 48.0).clamp(360.0, 580.0)
-    } else if modal.active_tab == AddModalTab::Repack {
-        (screen.height() - 48.0).clamp(300.0, 320.0)
+    } else if modal.active_tab == AddModalTab::SteamGame {
+        (screen.height() - 48.0).clamp(440.0, 520.0)
     } else {
-        (screen.height() - 48.0).clamp(400.0, 440.0)
+        (screen.height() - 48.0).clamp(400.0, 460.0)
     };
 
     let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
@@ -134,12 +134,14 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
             ui.set_max_size(vec2(modal_w - 48.0, modal_h - 48.0));
 
             if !is_resolved {
+                // Restored a4c9cea Initial / Source-Selection State:
+                // Top: Install Repack; Divider: "or"; Bottom: Add Locally Installed / Steam Game
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 32.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.label(
-                            RichText::new("Add a Game")
+                            RichText::new("Install Repack")
                                 .size(16.0)
                                 .strong()
                                 .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
@@ -153,27 +155,123 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                         });
                     },
                 );
-                ui.add_space(10.0);
-
-                // Mode tabs: Repack | Steam Game | Local Game (34.0 px height)
+                ui.label(
+                    RichText::new("Paste a magnet URI or select a .torrent file.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                );
+                ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 34.0),
+                    vec2(ui.available_width(), 36.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let input_w = (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
+                        ui.add_sized(
+                            vec2(input_w, 36.0),
+                            egui::TextEdit::singleline(&mut modal.source_input)
+                                .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
+                                .vertical_align(Align::Center)
+                                .margin(Margin::symmetric(12, 8)),
+                        );
+                        if widgets::secondary_button(
+                            ui,
+                            Some(icons::FOLDER_OPEN),
+                            "Browse",
+                            Some(112.0),
+                            36.0,
+                        )
+                        .clicked()
+                        {
+                            spawn_async_browse(
+                                &app.backend.rt_handle,
+                                ctx.clone(),
+                                app.browse_tx.clone(),
+                                BrowseTarget::Source,
+                            );
+                        }
+                        if widgets::primary_button(ui, None, "Load", Some(112.0), 36.0).clicked()
+                            && !modal.source_input.trim().is_empty()
+                        {
+                            modal.resolving = true;
+                            modal.error = None;
+                            trigger_resolve = Some(modal.source_input.trim().to_string());
+                        }
+                    },
+                );
+
+                if modal.resolving {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        widgets::spoon_anim::render_spoon_widget(ui, 52.0, true);
+                        ui.label(
+                            RichText::new("Resolving torrent metadata...")
+                                .size(12.5)
+                                .color(theme::ACCENT_TELEMETRY),
+                        );
+                    });
+                }
+                if let Some(err) = &modal.error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(12.0).color(theme::STATUS_ERR));
+                }
+
+                // 1px #2e3036 divider with centered "or" label (16px vertical margin)
+                ui.add_space(16.0);
+                let (div_rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                let dp = ui.painter();
+                let or_galley = dp.layout_no_wrap(
+                    "or".to_string(),
+                    egui::FontId::proportional(11.5),
+                    Color32::from_rgb(0x7e, 0x80, 0x8a),
+                );
+                let or_w = or_galley.size().x + 16.0;
+                let line_y = div_rect.center().y;
+                let left_end = (div_rect.center().x - or_w * 0.5).max(div_rect.min.x);
+                let right_start = (div_rect.center().x + or_w * 0.5).min(div_rect.max.x);
+                let div_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36));
+                dp.line_segment([pos2(div_rect.min.x, line_y), pos2(left_end, line_y)], div_stroke);
+                dp.line_segment(
+                    [pos2(right_start, line_y), pos2(div_rect.max.x, line_y)],
+                    div_stroke,
+                );
+                dp.galley(
+                    pos2(
+                        div_rect.center().x - or_galley.size().x * 0.5,
+                        div_rect.center().y - or_galley.size().y * 0.5,
+                    ),
+                    or_galley,
+                    Color32::from_rgb(0x7e, 0x80, 0x8a),
+                );
+                ui.add_space(16.0);
+
+                // Bottom Section: Add Locally Installed Game / Steam Game
+                let is_steam = modal.active_tab == AddModalTab::SteamGame;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if is_steam {
+                            "Add Steam Game"
+                        } else {
+                            "Add Locally Installed Game"
+                        })
+                        .size(16.0)
+                        .strong()
+                        .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for (tab, label) in [
-                            (AddModalTab::Repack, "Repack"),
+                        for (tab, lbl) in [
                             (AddModalTab::SteamGame, "Steam Game"),
                             (AddModalTab::LocalGame, "Local Game"),
                         ] {
-                            let active = modal.active_tab == tab;
-                            let pill_w = 112.0;
+                            let active = (is_steam && tab == AddModalTab::SteamGame)
+                                || (!is_steam && tab == AddModalTab::LocalGame);
                             let (rect, resp) =
-                                ui.allocate_exact_size(vec2(pill_w, 34.0), Sense::click());
+                                ui.allocate_exact_size(vec2(96.0, 26.0), Sense::click());
                             let bg = if active {
                                 Color32::from_rgb(0x28, 0x29, 0x2e)
-                            } else if resp.hovered() {
-                                Color32::from_rgb(0x22, 0x23, 0x28)
                             } else {
                                 Color32::from_rgb(0x16, 0x17, 0x1a)
                             };
@@ -184,7 +282,7 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                             };
                             ui.painter().rect(
                                 rect,
-                                CornerRadius::same(8),
+                                CornerRadius::same(6),
                                 bg,
                                 Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
                                 StrokeKind::Inside,
@@ -192,176 +290,79 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                             ui.painter().text(
                                 rect.center(),
                                 Align2::CENTER_CENTER,
-                                label,
-                                egui::FontId::proportional(12.5),
+                                lbl,
+                                egui::FontId::proportional(11.5),
                                 fg,
                             );
                             if resp.clicked() {
                                 modal.active_tab = tab;
                             }
                         }
-                    },
-                );
-                ui.add_space(14.0);
+                    });
+                });
+                ui.add_space(4.0);
 
-                match modal.active_tab {
-                    AddModalTab::Repack => {
-                        ui.label(
-                            RichText::new("Paste a magnet URI or select a .torrent file.")
-                                .size(12.0)
-                                .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
-                        );
-                        ui.add_space(8.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let input_w =
-                                    (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
-                                styled_input_box(ui, input_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(input_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.source_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                                if widgets::secondary_button(
-                                    ui,
-                                    Some(icons::FOLDER_OPEN),
-                                    "Browse",
-                                    Some(112.0),
-                                    36.0,
-                                )
-                                .clicked()
-                                {
-                                    spawn_async_browse(
-                                        &app.backend.rt_handle,
-                                        ctx.clone(),
-                                        app.browse_tx.clone(),
-                                        BrowseTarget::Source,
-                                    );
-                                }
-                                if widgets::primary_button(ui, None, "Load", Some(112.0), 36.0)
-                                    .clicked()
-                                    && !modal.source_input.trim().is_empty()
-                                {
-                                    modal.resolving = true;
-                                    modal.error = None;
-                                    trigger_resolve = Some(modal.source_input.trim().to_string());
-                                }
-                            },
-                        );
-
-                        if modal.resolving {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                widgets::spoon_anim::render_spoon_widget(ui, 20.0, true);
-                                ui.label(
-                                    RichText::new("Resolving torrent metadata...")
-                                        .size(12.0)
-                                        .color(theme::ACCENT_TELEMETRY),
-                                );
-                            });
-                        }
-                        if let Some(err) = &modal.error {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(err).size(12.0).color(theme::STATUS_ERR));
-                        }
-                    }
-                    AddModalTab::SteamGame => {
-                        // Installed Steam Games Quick-Picker
-                        ui.label(
-                            RichText::new("Installed Steam Games")
-                                .size(12.0)
-                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                        );
-                        ui.add_space(4.0);
-                        let picker_w = ui.available_width();
-                        let selected_label = if modal.steam_games_loading {
-                            "Scanning Steam libraries...".to_string()
-                        } else if !modal.steam_title.is_empty()
-                            && !modal.steam_appid_input.is_empty()
-                        {
-                            format!("{} · AppID {}", modal.steam_title, modal.steam_appid_input)
+                if is_steam {
+                    ui.label(
+                        RichText::new("Pick an installed Steam game or enter a Steam AppID.")
+                            .size(12.0)
+                            .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                    );
+                    ui.add_space(8.0);
+                    let picker_w = ui.available_width();
+                    let selected_label = if modal.steam_games_loading {
+                        "Scanning Steam libraries...".to_string()
+                    } else if !modal.steam_title.is_empty() && !modal.steam_appid_input.is_empty() {
+                        format!("{} · AppID {}", modal.steam_title, modal.steam_appid_input)
+                    } else {
+                        let count = modal.steam_games.as_ref().map(|v| v.len()).unwrap_or(0);
+                        if count == 0 {
+                            "No Steam games detected (enter AppID below)".to_string()
                         } else {
-                            let count = modal.steam_games.as_ref().map(|v| v.len()).unwrap_or(0);
-                            if count == 0 {
-                                "No Steam games detected (enter AppID below)".to_string()
-                            } else {
-                                format!("Select an installed Steam game ({count} found)...")
-                            }
-                        };
-                        egui::ComboBox::from_id_salt("steam_game_picker")
-                            .width(picker_w)
-                            .selected_text(selected_label)
-                            .show_ui(ui, |ui| {
-                                if let Some(games) = modal.steam_games.as_ref().cloned() {
-                                    for sg in games {
-                                        let label = format!("{} · AppID {}", sg.title, sg.app_id);
-                                        if ui.selectable_label(false, label).clicked() {
-                                            modal.steam_appid_input = sg.app_id.to_string();
-                                            modal.steam_title = sg.title;
-                                            modal.steam_install_dir = sg.install_dir;
-                                            modal.steam_exe_input = sg
-                                                .executable_path
-                                                .map(|p| p.to_string_lossy().to_string())
-                                                .unwrap_or_default();
-                                            modal.steam_resolving = true;
-                                            app.send_cmd(BackendCommand::ResolveSteamAppMetadata {
-                                                app_id: sg.app_id,
-                                            });
-                                        }
+                            format!("Select an installed Steam game ({count} found)...")
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("steam_game_picker")
+                        .width(picker_w)
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            if let Some(games) = modal.steam_games.as_ref().cloned() {
+                                for sg in games {
+                                    let label = format!("{} · AppID {}", sg.title, sg.app_id);
+                                    if ui.selectable_label(false, label).clicked() {
+                                        modal.steam_appid_input = sg.app_id.to_string();
+                                        modal.steam_title = sg.title;
+                                        modal.steam_install_dir = sg.install_dir;
+                                        modal.steam_exe_input = sg
+                                            .executable_path
+                                            .map(|p| p.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        modal.steam_resolving = true;
+                                        app.send_cmd(BackendCommand::ResolveSteamAppMetadata {
+                                            app_id: sg.app_id,
+                                        });
                                     }
                                 }
-                            });
-                        ui.add_space(10.0);
+                            }
+                        });
+                    ui.add_space(8.0);
 
-                        // Steam AppID row (36px)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("Steam AppID")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
+                    // Steam AppID + Launch Arguments row (36px)
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            styled_input_box(ui, 160.0, 36.0, |ui| {
+                                let resp = ui.add_sized(
+                                    vec2(144.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.steam_appid_input)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Steam AppID or URL")
+                                        .vertical_align(Align::Center),
                                 );
-                                let appid_w = (ui.available_width() - 120.0).max(160.0);
-                                let mut appid_changed = false;
-                                styled_input_box(ui, appid_w, 36.0, |ui| {
-                                    let resp = ui.add_sized(
-                                        vec2(appid_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.steam_appid_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("1091500 or https://store.steampowered.com/app/...")
-                                            .vertical_align(Align::Center),
-                                    );
-                                    appid_changed = resp.changed();
-                                });
-                                if (widgets::secondary_button(
-                                    ui,
-                                    None,
-                                    if modal.steam_resolving {
-                                        "Looking up..."
-                                    } else {
-                                        "Lookup"
-                                    },
-                                    Some(112.0),
-                                    36.0,
-                                )
-                                .clicked()
-                                    || (appid_changed && modal.steam_appid_input.trim().len() >= 4))
+                                if resp.changed()
+                                    && modal.steam_appid_input.trim().len() >= 4
                                     && let Some(aid) = tk_core::steam_import::parse_steam_appid(
                                         &modal.steam_appid_input,
                                     )
@@ -371,280 +372,120 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                                         app_id: aid,
                                     });
                                 }
-                            },
-                        );
-                        ui.add_space(8.0);
-
-                        // Executable Path row (36px)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("Executable Path")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
+                            });
+                            let args_w = ui.available_width().max(160.0);
+                            styled_input_box(ui, args_w, 36.0, |ui| {
+                                ui.add_sized(
+                                    vec2(args_w - 16.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.steam_launch_args)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Launch arguments (e.g. -dx11 --launcher-skip)")
+                                        .vertical_align(Align::Center),
                                 );
-                                let exe_w = (ui.available_width() - 120.0).max(160.0);
-                                styled_input_box(ui, exe_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(exe_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.steam_exe_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("Auto-resolved or leave blank for Steam URI launch")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                                if widgets::secondary_button(
-                                    ui,
-                                    Some(icons::FOLDER_OPEN),
-                                    "Browse",
-                                    Some(112.0),
-                                    36.0,
-                                )
-                                .clicked()
-                                {
-                                    spawn_async_browse(
-                                        &app.backend.rt_handle,
-                                        ctx.clone(),
-                                        app.browse_tx.clone(),
-                                        BrowseTarget::SteamExe,
-                                    );
-                                }
-                            },
-                        );
-                        ui.add_space(8.0);
+                            });
+                        },
+                    );
+                    ui.add_space(8.0);
 
-                        // Launch Arguments row (36px)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("Launch Arguments")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
+                    // Executable Path + Browse + Add Game (36px)
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let exe_w = (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
+                            styled_input_box(ui, exe_w, 36.0, |ui| {
+                                ui.add_sized(
+                                    vec2(exe_w - 16.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.steam_exe_input)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Executable path (optional; blank = Steam URI)")
+                                        .vertical_align(Align::Center),
                                 );
-                                let args_w = ui.available_width().max(160.0);
-                                styled_input_box(ui, args_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(args_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.steam_launch_args)
-                                            .frame(Frame::NONE)
-                                            .hint_text("-dx11 --launcher-skip")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                            },
-                        );
-                        ui.add_space(12.0);
-
-                        // Action Row: flush-right 112x36 Add Game
-                        let parsed_appid =
-                            tk_core::steam_import::parse_steam_appid(&modal.steam_appid_input);
-                        ui.horizontal(|ui| {
-                            if let Some(ref art) = modal.steam_art_preview {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Resolved: {} (AppID {})",
-                                        art.name, art.app_id
-                                    ))
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(0x4e, 0xa6, 0x7a)),
+                            });
+                            if widgets::secondary_button(
+                                ui,
+                                Some(icons::FOLDER_OPEN),
+                                "Browse",
+                                Some(112.0),
+                                36.0,
+                            )
+                            .clicked()
+                            {
+                                spawn_async_browse(
+                                    &app.backend.rt_handle,
+                                    ctx.clone(),
+                                    app.browse_tx.clone(),
+                                    BrowseTarget::SteamExe,
                                 );
                             }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::primary_button(
-                                    ui,
-                                    None,
-                                    "Add Game",
-                                    Some(112.0),
-                                    36.0,
-                                )
+                            let parsed_appid =
+                                tk_core::steam_import::parse_steam_appid(&modal.steam_appid_input);
+                            if widgets::primary_button(ui, None, "Add Game", Some(112.0), 36.0)
                                 .clicked()
-                                    && let Some(app_id) = parsed_appid
-                                {
-                                    let exe_opt = (!modal.steam_exe_input.trim().is_empty())
-                                        .then(|| PathBuf::from(modal.steam_exe_input.trim()));
-                                    let title = if modal.steam_title.trim().is_empty() {
-                                        modal
-                                            .steam_art_preview
-                                            .as_ref()
-                                            .map(|a| a.name.clone())
-                                            .unwrap_or_default()
-                                    } else {
-                                        modal.steam_title.clone()
-                                    };
-                                    app.send_cmd(BackendCommand::AddSteamGame {
-                                        app_id,
-                                        title,
-                                        install_dir: modal.steam_install_dir.clone(),
-                                        exe_path: exe_opt,
-                                        launch_args: modal.steam_launch_args.trim().to_string(),
-                                    });
-                                    keep_open = false;
-                                }
-                            });
-                        });
-                    }
-                    AddModalTab::LocalGame => {
-                        ui.label(
-                            RichText::new("Import an already-installed game folder or executable on this drive.")
-                                .size(12.0)
-                                .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
-                        );
-                        ui.add_space(8.0);
-
-                        // Game Folder row (36px)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("Game Folder")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
+                                && let Some(app_id) = parsed_appid
+                            {
+                                let exe_opt = (!modal.steam_exe_input.trim().is_empty())
+                                    .then(|| PathBuf::from(modal.steam_exe_input.trim()));
+                                let title = if modal.steam_title.trim().is_empty() {
+                                    modal
+                                        .steam_art_preview
+                                        .as_ref()
+                                        .map(|a| a.name.clone())
+                                        .unwrap_or_default()
+                                } else {
+                                    modal.steam_title.clone()
+                                };
+                                app.send_cmd(BackendCommand::AddSteamGame {
+                                    app_id,
+                                    title,
+                                    install_dir: modal.steam_install_dir.clone(),
+                                    exe_path: exe_opt,
+                                    launch_args: modal.steam_launch_args.trim().to_string(),
+                                });
+                                keep_open = false;
+                            }
+                        },
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "Import an already-installed game folder or executable on this drive.",
+                        )
+                        .size(12.0)
+                        .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                    );
+                    ui.add_space(8.0);
+                    // Row 1: Game Folder + Browse + Add Game (exact a4c9cea row)
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let input_w = (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
+                            ui.add_sized(
+                                vec2(input_w, 36.0),
+                                egui::TextEdit::singleline(&mut modal.local_game_input)
+                                    .hint_text("/path/to/game/folder or executable")
+                                    .vertical_align(Align::Center)
+                                    .margin(Margin::symmetric(12, 8)),
+                            );
+                            if widgets::secondary_button(
+                                ui,
+                                Some(icons::FOLDER_OPEN),
+                                "Browse",
+                                Some(112.0),
+                                36.0,
+                            )
+                            .clicked()
+                            {
+                                spawn_async_browse(
+                                    &app.backend.rt_handle,
+                                    ctx.clone(),
+                                    app.browse_tx.clone(),
+                                    BrowseTarget::LocalGame,
                                 );
-                                let folder_w = (ui.available_width() - 120.0).max(160.0);
-                                styled_input_box(ui, folder_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(folder_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.local_game_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("/path/to/game/folder")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                                if widgets::secondary_button(
-                                    ui,
-                                    Some(icons::FOLDER_OPEN),
-                                    "Browse",
-                                    Some(112.0),
-                                    36.0,
-                                )
-                                .clicked()
-                                {
-                                    spawn_async_browse(
-                                        &app.backend.rt_handle,
-                                        ctx.clone(),
-                                        app.browse_tx.clone(),
-                                        BrowseTarget::LocalGame,
-                                    );
-                                }
-                            },
-                        );
-                        ui.add_space(8.0);
-
-                        // Executable Path row (36px)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("Executable Path")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
-                                );
-                                let exe_w = (ui.available_width() - 120.0).max(160.0);
-                                styled_input_box(ui, exe_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(exe_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.local_exe_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("Detected .exe / ELF / .AppImage")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                                if widgets::secondary_button(
-                                    ui,
-                                    Some(icons::FOLDER_OPEN),
-                                    "Browse",
-                                    Some(112.0),
-                                    36.0,
-                                )
-                                .clicked()
-                                {
-                                    spawn_async_browse(
-                                        &app.backend.rt_handle,
-                                        ctx.clone(),
-                                        app.browse_tx.clone(),
-                                        BrowseTarget::LocalExe,
-                                    );
-                                }
-                            },
-                        );
-                        ui.add_space(8.0);
-
-                        // Side-by-side AppID (140x36) & Launch Arguments (remaining width x 36)
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 36.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui_with_layout(
-                                    vec2(118.0, 36.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new("AppID & Args")
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                                        );
-                                    },
-                                );
-                                styled_input_box(ui, 140.0, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(124.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.local_appid_input)
-                                            .frame(Frame::NONE)
-                                            .hint_text("Optional AppID")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                                let args_w = ui.available_width().max(120.0);
-                                styled_input_box(ui, args_w, 36.0, |ui| {
-                                    ui.add_sized(
-                                        vec2(args_w - 16.0, 34.0),
-                                        egui::TextEdit::singleline(&mut modal.local_launch_args)
-                                            .frame(Frame::NONE)
-                                            .hint_text("Launch arguments (e.g. -dx11)")
-                                            .vertical_align(Align::Center),
-                                    );
-                                });
-                            },
-                        );
-                        ui.add_space(12.0);
-
-                        // Flush-right 112x36 Add Game
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            }
                             let can_add = !modal.local_game_input.trim().is_empty()
                                 || !modal.local_exe_input.trim().is_empty();
                             if widgets::primary_button(ui, None, "Add Game", Some(112.0), 36.0)
@@ -666,8 +507,71 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                                 });
                                 keep_open = false;
                             }
-                        });
-                    }
+                        },
+                    );
+                    ui.add_space(8.0);
+                    // Row 2: Exposed Executable Path + Browse
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let exe_w = (ui.available_width() - 120.0).max(160.0);
+                            styled_input_box(ui, exe_w, 36.0, |ui| {
+                                ui.add_sized(
+                                    vec2(exe_w - 16.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.local_exe_input)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Executable path (auto-detected or Browse)")
+                                        .vertical_align(Align::Center),
+                                );
+                            });
+                            if widgets::secondary_button(
+                                ui,
+                                Some(icons::FOLDER_OPEN),
+                                "Browse",
+                                Some(112.0),
+                                36.0,
+                            )
+                            .clicked()
+                            {
+                                spawn_async_browse(
+                                    &app.backend.rt_handle,
+                                    ctx.clone(),
+                                    app.browse_tx.clone(),
+                                    BrowseTarget::LocalExe,
+                                );
+                            }
+                        },
+                    );
+                    ui.add_space(8.0);
+                    // Row 3: Optional Steam AppID + Launch Arguments
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            styled_input_box(ui, 140.0, 36.0, |ui| {
+                                ui.add_sized(
+                                    vec2(124.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.local_appid_input)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Optional AppID")
+                                        .vertical_align(Align::Center),
+                                );
+                            });
+                            let args_w = ui.available_width().max(120.0);
+                            styled_input_box(ui, args_w, 36.0, |ui| {
+                                ui.add_sized(
+                                    vec2(args_w - 16.0, 34.0),
+                                    egui::TextEdit::singleline(&mut modal.local_launch_args)
+                                        .frame(Frame::NONE)
+                                        .hint_text("Launch arguments (e.g. -dx11)")
+                                        .vertical_align(Align::Center),
+                                );
+                            });
+                        },
+                    );
                 }
             } else {
                 // Header (height = 36.0)

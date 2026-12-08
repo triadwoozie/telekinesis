@@ -769,50 +769,138 @@ fn render_storage_sub_items(app: &mut TelekinesisApp, ui: &mut Ui, inner_w: f32)
             rm_path,
             game_id: game_id_opt,
         } = row;
-        Frame::new()
-            .fill(theme::INSET_BG)
-            .corner_radius(theme::RADIUS_INSET)
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width((inner_w - 28.0).max(200.0));
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(title)
-                                .size(theme::FONT_BODY)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new(subtitle)
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(p) = rm_path
-                            && widgets::secondary_button(ui, None, "Remove", None, 26.0).clicked()
-                        {
-                            app.send_cmd(BackendCommand::RemoveStoragePath { path: p });
-                        }
-                        if let Some(gid) = game_id_opt
-                            && app.storage_cat == StorageCategory::WinePrefixes
-                            && widgets::secondary_button(ui, None, "Deps", None, 26.0).clicked()
-                        {
-                            app.deps_modal_game_id = Some(gid.clone());
-                            app.send_cmd(BackendCommand::LoadGameDetails { game_id: gid });
-                        }
-                        widgets::status_pill(ui, badge, theme::BADGE_OK_BG, theme::BADGE_OK_FG);
-                        if bytes > 0 {
-                            ui.label(
-                                RichText::new(format_bytes(bytes))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        }
-                    });
-                });
-            });
+        let row_w = inner_w.max(200.0);
+        let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, 58.0), Sense::hover());
+        let p = ui.painter();
+        p.rect(
+            row_rect,
+            CornerRadius::same(8),
+            Color32::from_rgb(0x16, 0x17, 0x1a),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+            StrokeKind::Inside,
+        );
+
+        let inner_rect = row_rect.shrink2(vec2(12.0, 10.0));
+        let has_rm = rm_path.is_some();
+        let has_deps = game_id_opt.is_some() && app.storage_cat == StorageCategory::WinePrefixes;
+        let size_str = if bytes > 0 {
+            Some(format_bytes(bytes))
+        } else {
+            None
+        };
+        let badge_galley = p.layout_no_wrap(
+            badge.to_string(),
+            egui::FontId::proportional(11.5),
+            Color32::from_rgb(0x4e, 0xa6, 0x7a),
+        );
+        let badge_w = badge_galley.size().x + 16.0;
+        let size_galley = size_str.as_ref().map(|s| {
+            p.layout_no_wrap(
+                s.clone(),
+                egui::FontId::monospace(12.5),
+                Color32::from_rgb(0xb4, 0xb4, 0xbc),
+            )
+        });
+        let mut right_cluster_w = badge_w;
+        if let Some(ref sg) = size_galley {
+            right_cluster_w += sg.size().x + 8.0;
+        }
+        if has_deps {
+            right_cluster_w += 56.0 + 8.0;
+        }
+        if has_rm {
+            right_cluster_w += 72.0 + 8.0;
+        }
+
+        let left_w = (inner_rect.width() - right_cluster_w - 14.0).max(80.0);
+        let left_rect = Rect::from_min_size(inner_rect.min, vec2(left_w, inner_rect.height()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+            ui.set_width(left_w);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(13.0)
+                        .strong()
+                        .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(subtitle)
+                        .size(12.0)
+                        .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                )
+                .truncate(),
+            );
+        });
+
+        let right_rect = Rect::from_min_max(
+            pos2(inner_rect.max.x - right_cluster_w, inner_rect.min.y),
+            inner_rect.max,
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if let Some(p_rm) = rm_path {
+                    let (rm_rect, rm_resp) =
+                        ui.allocate_exact_size(vec2(72.0, 28.0), Sense::click());
+                    let rm_bg = if rm_resp.hovered() {
+                        Color32::from_rgb(0x96, 0x44, 0x3a)
+                    } else {
+                        Color32::from_rgb(0x28, 0x29, 0x2e)
+                    };
+                    ui.painter()
+                        .rect_filled(rm_rect, CornerRadius::same(6), rm_bg);
+                    ui.painter().text(
+                        rm_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Remove",
+                        egui::FontId::proportional(12.0),
+                        Color32::from_rgb(0xf0, 0xed, 0xe6),
+                    );
+                    if rm_resp.clicked() {
+                        app.send_cmd(BackendCommand::RemoveStoragePath { path: p_rm });
+                    }
+                }
+                if let Some(gid) = game_id_opt
+                    && app.storage_cat == StorageCategory::WinePrefixes
+                    && widgets::secondary_button(ui, None, "Deps", Some(56.0), 28.0).clicked()
+                {
+                    app.deps_modal_game_id = Some(gid.clone());
+                    app.send_cmd(BackendCommand::LoadGameDetails { game_id: gid });
+                }
+                let (b_rect, _) = ui.allocate_exact_size(vec2(badge_w, 22.0), Sense::hover());
+                ui.painter().rect(
+                    b_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgb(0x1c, 0x2d, 0x24),
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x54, 0x40)),
+                    StrokeKind::Inside,
+                );
+                ui.painter().galley(
+                    pos2(
+                        b_rect.center().x - badge_galley.size().x * 0.5,
+                        b_rect.center().y - badge_galley.size().y * 0.5,
+                    ),
+                    badge_galley,
+                    Color32::from_rgb(0x4e, 0xa6, 0x7a),
+                );
+                if let Some(sg) = size_galley {
+                    let (s_rect, _) =
+                        ui.allocate_exact_size(vec2(sg.size().x, 22.0), Sense::hover());
+                    ui.painter().galley(
+                        pos2(s_rect.min.x, s_rect.center().y - sg.size().y * 0.5),
+                        sg,
+                        Color32::from_rgb(0xb4, 0xb4, 0xbc),
+                    );
+                }
+            },
+        );
         ui.add_space(8.0);
     }
 }

@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 pub enum ArtKind {
     Cover,
     Hero,
+    Banner,
 }
 
 impl ArtKind {
@@ -15,6 +16,7 @@ impl ArtKind {
         match self {
             Self::Cover => (300, 450),
             Self::Hero => (960, 310),
+            Self::Banner => (1024, 1024),
         }
     }
 
@@ -22,6 +24,7 @@ impl ArtKind {
         match self {
             Self::Cover => "cover",
             Self::Hero => "hero",
+            Self::Banner => "banner",
         }
     }
 }

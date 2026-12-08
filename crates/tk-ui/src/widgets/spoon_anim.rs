@@ -78,9 +78,9 @@ fn rasterize_svg_2x(
 fn load_spoon_frames_once(ctx: &egui::Context) -> Option<&'static [CachedSvg; 3]> {
     SPOON_FRAMES_CACHE
         .get_or_init(|| {
-            let f1 = rasterize_svg_2x(ctx, "spoon_svg_1", SPOON_FRAME_1, 88)?;
-            let f2 = rasterize_svg_2x(ctx, "spoon_svg_2", SPOON_FRAME_2, 88)?;
-            let f3 = rasterize_svg_2x(ctx, "spoon_svg_3", SPOON_FRAME_3, 88)?;
+            let f1 = rasterize_svg_2x(ctx, "spoon_svg_1", SPOON_FRAME_1, 136)?;
+            let f2 = rasterize_svg_2x(ctx, "spoon_svg_2", SPOON_FRAME_2, 136)?;
+            let f3 = rasterize_svg_2x(ctx, "spoon_svg_3", SPOON_FRAME_3, 136)?;
             Some([f1, f2, f3])
         })
         .as_ref()

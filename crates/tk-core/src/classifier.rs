@@ -44,6 +44,66 @@ fn is_core_fg_bin(file_name_lower: &str) -> bool {
     middle.len() == 2 && middle.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn preferred_language_matches(pref: &str, code: &str) -> bool {
+    let p = pref.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "all" {
+        return true;
+    }
+    let base = code
+        .strip_suffix("-vo")
+        .or_else(|| code.strip_suffix("-text"))
+        .unwrap_or(code);
+    if p == base || p == code || base.starts_with(&format!("{p}-")) || code.starts_with(&p) {
+        return true;
+    }
+    match p.as_str() {
+        "english" | "en" => base == "english",
+        "japanese" | "ja" | "jp" => base == "japanese",
+        "russian" | "ru" => base == "russian",
+        "french" | "fr" => base == "french",
+        "german" | "de" => base == "german",
+        "spanish" | "spanish-latin" | "es" => {
+            matches!(base, "spanish" | "spanish-latin" | "mexican" | "latam")
+                || base.contains("spanish")
+                || base.contains("latin")
+        }
+        "italian" | "it" => base == "italian",
+        "portuguese-brazil" | "portuguese" | "pt-br" | "pt" => {
+            matches!(
+                base,
+                "brazilian" | "portuguese" | "portuguese-brazil" | "pt-br"
+            ) || base.contains("brazil")
+                || base.contains("portuguese")
+        }
+        "polish" | "pl" => base == "polish",
+        "korean" | "ko" => base == "korean",
+        "chinese-simplified" | "simplified-chinese" | "schinese" | "chs" => {
+            matches!(
+                base,
+                "simplified-chinese" | "chinese-simplified" | "schinese" | "chs" | "chinese"
+            )
+        }
+        "chinese-traditional" | "traditional-chinese" | "tchinese" | "cht" => {
+            matches!(
+                base,
+                "traditional-chinese" | "chinese-traditional" | "tchinese" | "cht"
+            )
+        }
+        "arabic" | "ar" => base == "arabic",
+        "turkish" | "tr" => base == "turkish",
+        "czech" | "cs" | "cz" => base == "czech",
+        "dutch" | "nl" => base == "dutch",
+        "hungarian" | "hu" => base == "hungarian",
+        "thai" | "th" => base == "thai",
+        "ukrainian" | "uk" | "ua" => base == "ukrainian",
+        "swedish" | "sv" | "se" => base == "swedish",
+        _ => false,
+    }
+}
+
 /// Classifies a single file from a FitGirl repack torrent.
 pub fn classify_torrent_file(
     index: usize,
@@ -70,20 +130,9 @@ pub fn classify_torrent_file(
     {
         let code = rest.to_string();
         let label = title_case_slug(rest);
-        let auto_selected = preferred_languages.iter().any(|pref| {
-            let p = pref.trim().to_ascii_lowercase();
-            p == "all"
-                || p == code
-                || (p == "en" && code == "english")
-                || (p == "spanish-latin"
-                    && (code == "mexican" || code == "latam" || code.contains("latin")))
-                || (p == "portuguese-brazil"
-                    && (code == "brazilian" || code == "pt-br" || code.contains("brazil")))
-                || (p == "chinese-simplified"
-                    && (code == "simplified-chinese" || code == "chs" || code == "chinese"))
-                || (p == "chinese-traditional" && (code == "traditional-chinese" || code == "cht"))
-                || code.starts_with(&p)
-        });
+        let auto_selected = preferred_languages
+            .iter()
+            .any(|pref| preferred_language_matches(pref, &code));
         (FitGirlFileCategory::Language { code, label }, auto_selected)
     } else if let Some(rest) = file_name
         .strip_prefix("fg-optional-")

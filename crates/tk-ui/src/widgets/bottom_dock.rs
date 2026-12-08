@@ -1,4 +1,4 @@
-use crate::widgets::install_verbs::install_status_verb;
+use crate::widgets::install_verbs::format_install_verb_animated;
 use crate::widgets::spoon_anim::render_spoon_widget;
 use crate::{icons, theme};
 use eframe::egui::{
@@ -187,211 +187,226 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                 Color32::from_rgba_unmultiplied(0xde, 0xb0, 0x32, (166.0 * dock_t).round() as u8),
             );
 
-            let inner = card_rect.shrink2(vec2(18.0, 16.0));
+            let inner = card_rect.shrink2(vec2(16.0, 14.0));
             let mut interacted_button = false;
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                 ui.set_width(inner.width());
                 ui.spacing_mut().item_spacing.y = 0.0;
 
-                // Row 1: Title + optional +N queued on left; Step X/4 pill + Pause/Resume + Cancel on right
-                let (row1_rect, _) =
-                    ui.allocate_exact_size(vec2(inner.width(), 24.0), Sense::hover());
-                let step_label = format!("Step {}/4 · {}", step.step_index, step.label);
-                let step_galley = ui.painter().layout_no_wrap(
-                    step_label.clone(),
-                    FontId::proportional(11.0),
-                    theme::ACCENT_TELEMETRY,
-                );
-                let pill_w = step_galley.size().x + 18.0;
-                let controls_w = pill_w + 8.0 + 24.0 + 8.0 + 24.0;
-                let title_max_w = (row1_rect.width() - controls_w - 10.0).max(80.0);
+                // Upper block: 52x52 spoon on top-left + 14px gap + right-hand content column
+                let upper_h = 24.0 + 8.0 + 8.0 + 6.0 + 20.0;
+                let (upper_rect, _) =
+                    ui.allocate_exact_size(vec2(inner.width(), upper_h), Sense::hover());
 
-                let title_area = Rect::from_min_max(
-                    row1_rect.min,
-                    pos2(row1_rect.min.x + title_max_w, row1_rect.max.y),
+                let spoon_rect = Rect::from_center_size(
+                    pos2(upper_rect.min.x + 26.0, upper_rect.center().y),
+                    vec2(52.0, 52.0),
                 );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(title_area), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let max_t = if queued_extra > 0 {
-                            (title_max_w - 72.0).max(60.0)
-                        } else {
-                            title_max_w
-                        };
-                        ui.set_max_width(title_max_w);
-                        ui.add_sized(
-                            vec2(max_t, 22.0),
-                            Label::new(
-                                RichText::new(&job.title)
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            )
-                            .truncate(),
-                        );
-                        if queued_extra > 0 {
-                            let q_text = format!("+{queued_extra} queued");
-                            ui.label(RichText::new(q_text).size(11.0).color(theme::TEXT_MUTED));
-                        }
-                    });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(spoon_rect), |ui| {
+                    render_spoon_widget(ui, 52.0, job.stage != InstallStage::Paused);
                 });
 
-                // Step badge + circular Pause/Resume + Cancel buttons on right
-                let cancel_rect = Rect::from_center_size(
-                    pos2(row1_rect.max.x - 12.0, row1_rect.center().y),
-                    vec2(24.0, 24.0),
+                let right_col = Rect::from_min_max(
+                    pos2(upper_rect.min.x + 52.0 + 14.0, upper_rect.min.y),
+                    upper_rect.max,
                 );
-                let pause_rect = Rect::from_center_size(
-                    pos2(cancel_rect.min.x - 8.0 - 12.0, row1_rect.center().y),
-                    vec2(24.0, 24.0),
-                );
-                let pill_rect = Rect::from_min_max(
-                    pos2(pause_rect.min.x - 8.0 - pill_w, row1_rect.center().y - 10.0),
-                    pos2(pause_rect.min.x - 8.0, row1_rect.center().y + 10.0),
-                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right_col), |ui| {
+                    ui.set_width(right_col.width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
 
-                let rp = ui.painter();
-                rp.rect_filled(
-                    pill_rect,
-                    CornerRadius::same(255),
-                    Color32::from_rgb(0x25, 0x22, 0x16),
-                );
-                rp.rect_stroke(
-                    pill_rect,
-                    CornerRadius::same(255),
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x59, 0x43, 0x1b)),
-                    StrokeKind::Inside,
-                );
-                rp.galley(
-                    pos2(
-                        pill_rect.center().x - step_galley.size().x * 0.5,
-                        pill_rect.center().y - step_galley.size().y * 0.5,
-                    ),
-                    step_galley,
-                    theme::ACCENT_TELEMETRY,
-                );
-
-                let pause_resp = ui.interact(
-                    pause_rect,
-                    ui.id().with(("dock_pause", &job.job_id)),
-                    Sense::click(),
-                );
-                let pause_bg = if pause_resp.hovered() {
-                    theme::CONTROL_HOVER
-                } else {
-                    Color32::from_rgb(0x28, 0x29, 0x2e)
-                };
-                ui.painter()
-                    .circle_filled(pause_rect.center(), 12.0, pause_bg);
-                icons::paint_glyph(
-                    ui.painter(),
-                    pause_rect.center(),
-                    if job.stage == InstallStage::Paused {
-                        icons::PLAY
-                    } else {
-                        icons::PAUSE
-                    },
-                    12.0,
-                    theme::TEXT_PRIMARY,
-                );
-                if pause_resp.clicked() {
-                    interacted_button = true;
-                    action = if job.stage == InstallStage::Paused {
-                        BottomDockAction::Resume(job.job_id.clone())
-                    } else {
-                        BottomDockAction::Pause(job.job_id.clone())
-                    };
-                }
-
-                let cancel_resp = ui.interact(
-                    cancel_rect,
-                    ui.id().with(("dock_cancel", &job.job_id)),
-                    Sense::click(),
-                );
-                let cancel_bg = if cancel_resp.hovered() {
-                    theme::STATUS_ERR
-                } else {
-                    Color32::from_rgb(0x28, 0x29, 0x2e)
-                };
-                ui.painter()
-                    .circle_filled(cancel_rect.center(), 12.0, cancel_bg);
-                icons::paint_glyph(
-                    ui.painter(),
-                    cancel_rect.center(),
-                    icons::X,
-                    12.0,
-                    theme::TEXT_PRIMARY,
-                );
-                if cancel_resp.clicked() {
-                    interacted_button = true;
-                    action = BottomDockAction::Cancel(job.job_id.clone());
-                }
-
-                // Row 2: 4-Segment Split Capsule Progress Bar (height = 8px, 6px gap, zero halo)
-                ui.add_space(10.0);
-                let (bar_rect, _) =
-                    ui.allocate_exact_size(vec2(inner.width(), 8.0), Sense::hover());
-                let anim_prog = ctx.animate_value_with_time(
-                    egui::Id::new(("dock_prog", &job.job_id)),
-                    job.progress.clamp(0.0, 1.0),
-                    0.15,
-                );
-                let seg_fills = compute_split_bar_segments(job.stage, anim_prog);
-                let gap = 6.0_f32;
-                let seg_w = ((bar_rect.width() - gap * 3.0) / 4.0).max(16.0);
-                let seg_radius = CornerRadius::same(4);
-                let bp = ui.painter();
-
-                for (idx, &fill_frac) in seg_fills.iter().enumerate() {
-                    let x0 = bar_rect.min.x + (idx as f32) * (seg_w + gap);
-                    let seg_rect = Rect::from_min_size(
-                        pos2(x0, bar_rect.min.y),
-                        vec2(seg_w, bar_rect.height()),
+                    // Top Row: Title + optional +N queued on left; Step X/4 pill + Pause/Resume + Cancel on right
+                    let (row1_rect, _) =
+                        ui.allocate_exact_size(vec2(right_col.width(), 24.0), Sense::hover());
+                    let step_label = format!("Step {}/4 · {}", step.step_index, step.label);
+                    let step_galley = ui.painter().layout_no_wrap(
+                        step_label.clone(),
+                        FontId::proportional(11.0),
+                        theme::ACCENT_TELEMETRY,
                     );
-                    bp.rect_filled(seg_rect, seg_radius, Color32::from_rgb(0x16, 0x17, 0x1a));
-                    bp.rect_stroke(
-                        seg_rect,
-                        seg_radius,
-                        Stroke::new(1.0_f32, theme::BORDER),
+                    let pill_w = step_galley.size().x + 18.0;
+                    let controls_w = pill_w + 8.0 + 24.0 + 8.0 + 24.0;
+                    let title_max_w = (row1_rect.width() - controls_w - 10.0).max(80.0);
+
+                    let title_area = Rect::from_min_max(
+                        row1_rect.min,
+                        pos2(row1_rect.min.x + title_max_w, row1_rect.max.y),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(title_area), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let max_t = if queued_extra > 0 {
+                                (title_max_w - 72.0).max(60.0)
+                            } else {
+                                title_max_w
+                            };
+                            ui.set_max_width(title_max_w);
+                            ui.add_sized(
+                                vec2(max_t, 22.0),
+                                Label::new(
+                                    RichText::new(&job.title)
+                                        .size(15.5)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                            if queued_extra > 0 {
+                                let q_text = format!("+{queued_extra} queued");
+                                ui.label(RichText::new(q_text).size(11.0).color(theme::TEXT_MUTED));
+                            }
+                        });
+                    });
+
+                    let cancel_rect = Rect::from_center_size(
+                        pos2(row1_rect.max.x - 12.0, row1_rect.center().y),
+                        vec2(24.0, 24.0),
+                    );
+                    let pause_rect = Rect::from_center_size(
+                        pos2(cancel_rect.min.x - 8.0 - 12.0, row1_rect.center().y),
+                        vec2(24.0, 24.0),
+                    );
+                    let pill_rect = Rect::from_min_max(
+                        pos2(pause_rect.min.x - 8.0 - pill_w, row1_rect.center().y - 10.0),
+                        pos2(pause_rect.min.x - 8.0, row1_rect.center().y + 10.0),
+                    );
+
+                    let rp = ui.painter();
+                    rp.rect_filled(
+                        pill_rect,
+                        CornerRadius::same(255),
+                        Color32::from_rgb(0x25, 0x22, 0x16),
+                    );
+                    rp.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(255),
+                        Stroke::new(1.0_f32, Color32::from_rgb(0x59, 0x43, 0x1b)),
                         StrokeKind::Inside,
                     );
-                    let seg_num = idx + 1;
-                    if fill_frac > 0.005 {
-                        let fill_color = if seg_num < step.step_index {
-                            theme::STATUS_OK
-                        } else {
-                            theme::ACCENT_TELEMETRY
-                        };
-                        let fw = (seg_rect.width() * fill_frac.clamp(0.0, 1.0)).max(6.0);
-                        let fill_rect =
-                            Rect::from_min_size(seg_rect.min, vec2(fw, seg_rect.height()));
-                        bp.with_clip_rect(seg_rect)
-                            .rect_filled(fill_rect, seg_radius, fill_color);
-                    }
-                }
+                    rp.galley(
+                        pos2(
+                            pill_rect.center().x - step_galley.size().x * 0.5,
+                            pill_rect.center().y - step_galley.size().y * 0.5,
+                        ),
+                        step_galley,
+                        theme::ACCENT_TELEMETRY,
+                    );
 
-                // Row 3: Rotating Alakazam Verb, Percentage & ETA (8px top gap)
-                ui.add_space(8.0);
-                let verb = install_status_verb(job.stage, elapsed);
-                let pct_text = format!("{:.0}%", anim_prog * 100.0);
-                let eta_text = estimate_eta(job);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(
-                        RichText::new(verb)
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                    let pause_resp = ui.interact(
+                        pause_rect,
+                        ui.id().with(("dock_pause", &job.job_id)),
+                        Sense::click(),
                     );
-                    ui.label(
-                        RichText::new(pct_text)
-                            .size(13.5)
-                            .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
+                    let pause_bg = if pause_resp.hovered() {
+                        theme::CONTROL_HOVER
+                    } else {
+                        Color32::from_rgb(0x28, 0x29, 0x2e)
+                    };
+                    ui.painter()
+                        .circle_filled(pause_rect.center(), 12.0, pause_bg);
+                    icons::paint_glyph(
+                        ui.painter(),
+                        pause_rect.center(),
+                        if job.stage == InstallStage::Paused {
+                            icons::PLAY
+                        } else {
+                            icons::PAUSE
+                        },
+                        12.0,
+                        theme::TEXT_PRIMARY,
                     );
-                    if let Some(eta) = eta_text {
-                        ui.label(RichText::new(eta).size(13.5).color(theme::TEXT_MUTED));
+                    if pause_resp.clicked() {
+                        interacted_button = true;
+                        action = if job.stage == InstallStage::Paused {
+                            BottomDockAction::Resume(job.job_id.clone())
+                        } else {
+                            BottomDockAction::Pause(job.job_id.clone())
+                        };
                     }
+
+                    let cancel_resp = ui.interact(
+                        cancel_rect,
+                        ui.id().with(("dock_cancel", &job.job_id)),
+                        Sense::click(),
+                    );
+                    let cancel_bg = if cancel_resp.hovered() {
+                        theme::STATUS_ERR
+                    } else {
+                        Color32::from_rgb(0x28, 0x29, 0x2e)
+                    };
+                    ui.painter()
+                        .circle_filled(cancel_rect.center(), 12.0, cancel_bg);
+                    icons::paint_glyph(
+                        ui.painter(),
+                        cancel_rect.center(),
+                        icons::X,
+                        12.0,
+                        theme::TEXT_PRIMARY,
+                    );
+                    if cancel_resp.clicked() {
+                        interacted_button = true;
+                        action = BottomDockAction::Cancel(job.job_id.clone());
+                    }
+
+                    // Middle Row (8px gap): 8px capsule progress bar
+                    ui.add_space(8.0);
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(vec2(right_col.width(), 8.0), Sense::hover());
+                    let anim_prog = ctx.animate_value_with_time(
+                        egui::Id::new(("dock_prog", &job.job_id)),
+                        job.progress.clamp(0.0, 1.0),
+                        0.15,
+                    );
+                    let bar_radius = CornerRadius::same(4);
+                    let bp = ui.painter();
+                    bp.rect_filled(bar_rect, bar_radius, Color32::from_rgb(0x16, 0x17, 0x1a));
+                    bp.rect_stroke(
+                        bar_rect,
+                        bar_radius,
+                        Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+                        StrokeKind::Inside,
+                    );
+                    if anim_prog > 0.005 {
+                        let fill_w = (bar_rect.width() * anim_prog).max(8.0);
+                        let fill_rect =
+                            Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
+                        let mut mesh = egui::Mesh::default();
+                        let c_left = Color32::from_rgb(0x8a, 0x63, 0x19);
+                        let c_mid = Color32::from_rgb(0xc9, 0x9a, 0x26);
+                        let c_right = Color32::from_rgb(0xde, 0xb0, 0x32);
+                        let mid_x = fill_rect.center().x;
+                        let i0 = mesh.vertices.len() as u32;
+                        mesh.colored_vertex(fill_rect.left_top(), c_left);
+                        mesh.colored_vertex(pos2(mid_x, fill_rect.min.y), c_mid);
+                        mesh.colored_vertex(fill_rect.right_top(), c_right);
+                        mesh.colored_vertex(fill_rect.left_bottom(), c_left);
+                        mesh.colored_vertex(pos2(mid_x, fill_rect.max.y), c_mid);
+                        mesh.colored_vertex(fill_rect.right_bottom(), c_right);
+                        mesh.add_triangle(i0, i0 + 1, i0 + 3);
+                        mesh.add_triangle(i0 + 1, i0 + 4, i0 + 3);
+                        mesh.add_triangle(i0 + 1, i0 + 2, i0 + 4);
+                        mesh.add_triangle(i0 + 2, i0 + 5, i0 + 4);
+                        bp.with_clip_rect(fill_rect).add(mesh);
+                    }
+
+                    // Status Row (6px gap): Rotating Alakazam Verb with ping-pong dots + percentage + ETA
+                    ui.add_space(6.0);
+                    let verb = format_install_verb_animated(
+                        job.stage,
+                        elapsed,
+                        job.stage != InstallStage::Paused,
+                    );
+                    let pct_text = format!("{:.0}%", anim_prog * 100.0);
+                    let status_str = if let Some(eta) = estimate_eta(job) {
+                        format!("{verb} · {pct_text} · {eta}")
+                    } else {
+                        format!("{verb} · {pct_text}")
+                    };
+                    ui.label(
+                        RichText::new(status_str)
+                            .size(12.5)
+                            .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                    );
                 });
 
                 // Divider (10px top/bottom margin)
@@ -402,44 +417,124 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                     .rect_filled(div_rect, CornerRadius::ZERO, theme::BORDER);
                 ui.add_space(10.0);
 
-                // Row 4: Stepped Pipeline Breakdown & Live Metric Footer
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    render_spoon_widget(ui, 20.0, job.stage != InstallStage::Paused);
-
-                    ui.add(
-                        Label::new(
-                            RichText::new(format_dock_footer_metric(job))
-                                .size(12.5)
-                                .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
-                        )
-                        .truncate(),
-                    );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Row 4: Downloaded metric on left (no spoon) + 4 aligned step pills on right
+                ui.allocate_ui_with_layout(
+                    vec2(inner.width(), 24.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        for (idx, name) in
-                            [(4, "Setup"), (3, "Unpack"), (2, "Verify"), (1, "Download")]
-                        {
-                            let (col, prefix) = if idx < step.step_index {
-                                (theme::STATUS_OK, "✓")
-                            } else if idx == step.step_index {
-                                (theme::ACCENT_TELEMETRY, "●")
-                            } else {
-                                (theme::TEXT_MUTED, &idx.to_string() as &str)
-                            };
-                            let text_col = if idx == step.step_index {
-                                theme::TEXT_PRIMARY
-                            } else if idx < step.step_index {
-                                Color32::from_rgb(0xb4, 0xb4, 0xbc)
-                            } else {
-                                theme::TEXT_MUTED
-                            };
-                            ui.label(RichText::new(name).size(11.0).color(text_col));
-                            ui.label(RichText::new(prefix).size(10.5).color(col));
-                        }
-                    });
-                });
+                        icons::paint_glyph(
+                            ui.painter(),
+                            pos2(ui.cursor().min.x + 7.0, ui.cursor().min.y + 12.0),
+                            icons::DOWNLOAD_SIMPLE,
+                            13.0,
+                            Color32::from_rgb(0x7e, 0x80, 0x8a),
+                        );
+                        ui.add_space(16.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format_dock_footer_metric(job))
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
+                            )
+                            .truncate(),
+                        );
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let step_names = ["1 Download", "2 Verify", "3 Unpack", "4 Setup"];
+                            let mut pill_specs = Vec::with_capacity(4);
+                            let mut total_pills_w = 0.0_f32;
+                            for (i, label) in step_names.iter().enumerate() {
+                                let idx = i + 1;
+                                let fg = if idx < step.step_index {
+                                    Color32::from_rgb(0x4e, 0xa6, 0x7a)
+                                } else if idx == step.step_index {
+                                    Color32::from_rgb(0xf0, 0xed, 0xe6)
+                                } else {
+                                    Color32::from_rgb(0x7e, 0x80, 0x8a)
+                                };
+                                let font = FontId::proportional(11.5);
+                                let galley =
+                                    ui.painter().layout_no_wrap((*label).to_string(), font, fg);
+                                let icon_w = if idx <= step.step_index { 12.0 } else { 0.0 };
+                                let w = galley.size().x + icon_w + 16.0;
+                                total_pills_w += w;
+                                pill_specs.push((idx, galley, fg, w));
+                            }
+                            total_pills_w += 6.0 * 3.0;
+                            let (strip_rect, _) =
+                                ui.allocate_exact_size(vec2(total_pills_w, 24.0), Sense::hover());
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(strip_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for (idx, galley, fg, w) in pill_specs {
+                                        let (p_rect, _) =
+                                            ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                                        let (bg, border) = if idx < step.step_index {
+                                            (
+                                                Color32::from_rgb(0x1c, 0x2d, 0x24),
+                                                Color32::from_rgb(0x2e, 0x54, 0x40),
+                                            )
+                                        } else if idx == step.step_index {
+                                            (
+                                                Color32::from_rgb(0x25, 0x22, 0x16),
+                                                Color32::from_rgb(0x59, 0x43, 0x1b),
+                                            )
+                                        } else {
+                                            (
+                                                Color32::from_rgb(0x16, 0x17, 0x1a),
+                                                Color32::from_rgb(0x2e, 0x30, 0x36),
+                                            )
+                                        };
+                                        ui.painter().rect(
+                                            p_rect,
+                                            CornerRadius::same(6),
+                                            bg,
+                                            Stroke::new(1.0_f32, border),
+                                            StrokeKind::Inside,
+                                        );
+                                        let mut text_x = p_rect.min.x + 8.0;
+                                        if idx < step.step_index {
+                                            let cy = p_rect.center().y;
+                                            let cx = p_rect.min.x + 12.0;
+                                            let chk = Stroke::new(
+                                                1.5_f32,
+                                                Color32::from_rgb(0x4e, 0xa6, 0x7a),
+                                            );
+                                            ui.painter().line_segment(
+                                                [pos2(cx - 3.5, cy), pos2(cx - 0.5, cy + 3.0)],
+                                                chk,
+                                            );
+                                            ui.painter().line_segment(
+                                                [
+                                                    pos2(cx - 0.5, cy + 3.0),
+                                                    pos2(cx + 4.0, cy - 3.0),
+                                                ],
+                                                chk,
+                                            );
+                                            text_x += 12.0;
+                                        } else if idx == step.step_index {
+                                            ui.painter().circle_filled(
+                                                pos2(p_rect.min.x + 12.0, p_rect.center().y),
+                                                3.0,
+                                                Color32::from_rgb(0xde, 0xb0, 0x32),
+                                            );
+                                            text_x += 12.0;
+                                        }
+                                        ui.painter().galley(
+                                            pos2(text_x, p_rect.center().y - galley.size().y * 0.5),
+                                            galley,
+                                            fg,
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
             });
 
             if !interacted_button && card_resp.clicked() {
