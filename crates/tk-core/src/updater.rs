@@ -188,12 +188,17 @@ fn asset_format(name: &str, os: &str, arch: &str) -> Option<UpdateFormat> {
         .or_else(|| name.strip_suffix(".tgz"))
     {
         (stem, UpdateFormat::TarGz)
+    } else if let Some(stem) = name.strip_suffix(".appimage").filter(|_| os == "linux") {
+        (stem, UpdateFormat::Binary)
     } else {
         (name.strip_suffix(".zip")?, UpdateFormat::Zip)
     };
     let stem = stem.strip_prefix("telekinesis-")?;
     let tokens = || stem.split(['-', '.']);
-    (tokens().any(|part| part == os) && tokens().any(|part| part == arch)).then_some(format)
+    (!tokens().any(|part| part == "installer" || part == "setup")
+        && tokens().any(|part| part == os)
+        && tokens().any(|part| part == arch))
+    .then_some(format)
 }
 
 pub fn parse_github_release_json(

@@ -40,19 +40,15 @@ jobs:
           fi
       - name: Build release
         run: cargo build --release -p tk-ui
-      - name: Package Linux portable & installer
+      - name: Package Linux AppImages
         run: |
-          mkdir -p dist/payload
-          install -D -m 0755 target/release/telekinesis dist/telekinesis-linux-x86_64
-          tar -czf dist/telekinesis-linux-x86_64.tar.gz -C dist telekinesis-linux-x86_64
+          mkdir -p dist/payload dist/Telekinesis.AppDir/usr/bin dist/TelekinesisInstaller.AppDir/usr/bin
           install -D -m 0755 target/release/telekinesis dist/payload/telekinesis
           (cd dist/payload && zip -9 ../payload.zip telekinesis)
           TELEKINESIS_PAYLOAD_ZIP="$PWD/dist/payload.zip" cargo build --release -p tk-installer
-          install -D -m 0755 target/release/telekinesis-installer dist/telekinesis-installer-linux-x86_64
           # Package AppImage & Installer AppImage
           curl -fsSL -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool.AppImage
-          mkdir -p dist/Telekinesis.AppDir/usr/bin dist/TelekinesisInstaller.AppDir/usr/bin
           install -D -m 0755 target/release/telekinesis dist/Telekinesis.AppDir/usr/bin/telekinesis
           cp appicon.png dist/Telekinesis.AppDir/telekinesis.png
           cat > dist/Telekinesis.AppDir/telekinesis.desktop << 'EOF'
@@ -92,10 +88,7 @@ jobs:
         with:
           name: telekinesis-linux-x86_64
           path: |
-            dist/telekinesis-linux-x86_64
-            dist/telekinesis-linux-x86_64.tar.gz
             dist/telekinesis-linux-x86_64.AppImage
-            dist/telekinesis-installer-linux-x86_64
             dist/telekinesis-installer-linux-x86_64.AppImage
           if-no-files-found: error
 
@@ -130,7 +123,6 @@ jobs:
         with:
           name: telekinesis-windows-x86_64
           path: |
-            dist/telekinesis-windows-x86_64.exe
             dist/telekinesis-windows-x86_64-portable.zip
             dist/telekinesis-setup-windows-x86_64.exe
           if-no-files-found: error
@@ -157,12 +149,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release-files/telekinesis-linux-x86_64
-            release-files/telekinesis-linux-x86_64.tar.gz
             release-files/telekinesis-linux-x86_64.AppImage
-            release-files/telekinesis-installer-linux-x86_64
             release-files/telekinesis-installer-linux-x86_64.AppImage
-            release-files/telekinesis-windows-x86_64.exe
             release-files/telekinesis-windows-x86_64-portable.zip
             release-files/telekinesis-setup-windows-x86_64.exe
             release-files/SHA256SUMS
