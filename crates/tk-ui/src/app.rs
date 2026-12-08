@@ -574,7 +574,7 @@ impl TelekinesisApp {
             return;
         }
         self.screenshot_frames += 1;
-        if self.screenshot_frames >= 4 && !self.screenshot_requested {
+        if self.screenshot_frames >= 45 && !self.screenshot_requested {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
