@@ -15,7 +15,6 @@
 <p>
   <a href="#what-you-can-use-it-for">What You Can Use It For</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
-  <a href="#screenshots">Screenshots</a> &middot;
   <a href="#technical-architecture">Technical Architecture</a> &middot;
   <a href="#building-from-source">Building From Source</a> &middot;
   <a href="#attributions">Attributions</a>
@@ -24,23 +23,6 @@
 </div>
 
 Telekinesis brings your games into one library and handles the entire repack installation flow from start to finish — downloading, verifying files, unpacking, and setting up the game so you can play without juggling separate tools or cleaning up leftover installer folders manually.
-
-## What You Can Use It For
-
-- **Installing Repacks Without the Hassle:** Paste a magnet link or open a `.torrent` file, pick only the language packs and bonus content you want, and see upfront how much drive space setup will use during installation versus after cleanup.
-- **Keeping One Unified Game Library:** Organize repacks, installed Steam games, and standalone local game folders side by side in a customizable poster grid or list view with favorites, search, sorting, and automatic cover art.
-- **One-Click Play on Linux and Windows:** Automatically detects Proton runners on Linux, sets up an isolated environment per game, and skips redundant Windows-only redistributables like DirectX.
-- **Tracking Playtime and Achievements:** Logs session playtime, reads unlocked achievements from local save files, and lets you stop a running game or edit launch options anytime.
-- **Managing Disk Space Safely:** Paused or canceled downloads stay cached so you can resume later without starting over, temporary installer files are deleted automatically after setup finishes, and removing a game lets you choose between removing only the library entry or deleting the game folder.
-- **Built-In Updates:** Checks for new Telekinesis releases inside Settings and updates the app in place.
-
-## Quick Start
-
-1. **Launch Telekinesis:** Open the app to land directly in your Library.
-2. **Add a Game:** Click **Add a Game** in the top-right header to install a **Repack** from a magnet link or `.torrent` file, import an installed **Steam Game**, or add a **Local Game** folder or executable.
-3. **Play:** Click any game card to open its Inspector, review launch options, executable path, or Proton settings, and click **Play** to start.
-
-## Screenshots
 
 ![Telekinesis Library Grid](docs/screenshots/library.png)
 
@@ -56,6 +38,21 @@ Telekinesis brings your games into one library and handles the entire repack ins
 </table>
 
 > **Cover Art Copyright Notice:** All game titles, logos, and cover artwork shown in the screenshots above are trademarks and copyrights of their respective publishers and developers (including Rockstar Games, Sony Interactive Entertainment / Sucker Punch Productions / Santa Monica Studio, CD PROJEKT RED, Bandai Namco / FromSoftware, Larian Studios, Activision, Team Cherry, Supergiant Games, and Capcom). They are fetched dynamically at runtime for personal library display and shown here strictly for illustration.
+
+## What You Can Use It For
+
+- **Installing Repacks Without the Hassle:** Paste a magnet link or open a `.torrent` file, pick only the language packs and bonus content you want, and see upfront how much drive space setup will use during installation versus after cleanup.
+- **Keeping One Unified Game Library:** Organize repacks, installed Steam games, and standalone local game folders side by side in a customizable poster grid or list view with favorites, search, sorting, and automatic cover art.
+- **One-Click Play on Linux and Windows:** Automatically detects Proton runners on Linux, sets up an isolated environment per game, and skips redundant Windows-only redistributables like DirectX.
+- **Tracking Playtime and Achievements:** Logs session playtime, reads unlocked achievements from local save files, and lets you stop a running game or edit launch options anytime.
+- **Managing Disk Space Safely:** Paused or canceled downloads stay cached so you can resume later without starting over, temporary installer files are deleted automatically after setup finishes, and removing a game lets you choose between removing only the library entry or deleting the game folder.
+- **Built-In Updates:** Checks for new Telekinesis releases inside Settings and updates the app in place.
+
+## Quick Start
+
+1. **Launch Telekinesis:** Open the app to land directly in your Library.
+2. **Add a Game:** Click **Add a Game** in the top-right header to install a **Repack** from a magnet link or `.torrent` file, import an installed **Steam Game**, or add a **Local Game** folder or executable.
+3. **Play:** Click any game card to open its Inspector, review launch options, executable path, or Proton settings, and click **Play** to start.
 
 ---
 
