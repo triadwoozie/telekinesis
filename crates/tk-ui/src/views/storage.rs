@@ -477,6 +477,24 @@ fn render_storage_contents(app: &mut TelekinesisApp, ui: &mut Ui) {
                                             .size(12.0)
                                             .color(theme::TEXT_MUTED),
                                     );
+                                    if app.storage_cat == StorageCategory::RepackStaging {
+                                        ui.add_space(8.0);
+                                        let clear_label = format!(
+                                            "Clear Temporary Downloads ({})",
+                                            format_bytes(app.prefix_stats.staging_bytes)
+                                        );
+                                        if widgets::secondary_button(
+                                            ui,
+                                            Some(icons::TRASH),
+                                            &clear_label,
+                                            None,
+                                            28.0,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.send_cmd(BackendCommand::ClearTemporaryDownloads);
+                                        }
+                                    }
                                 }
                             }
 

@@ -53,6 +53,8 @@ pub struct Settings {
     pub prompt_windows_import: bool,
     #[serde(default = "default_tile_width")]
     pub library_tile_width: f32,
+    #[serde(default = "default_true")]
+    pub keep_screen_awake: bool,
 }
 
 fn default_true() -> bool {
@@ -60,7 +62,7 @@ fn default_true() -> bool {
 }
 
 fn default_tile_width() -> f32 {
-    180.0
+    165.0
 }
 
 /// Formats a duration in seconds into a concise human-readable playtime string
@@ -94,7 +96,8 @@ impl Settings {
             ram_cap_mode: RamCapMode::Auto,
             defender_prompt_mode: DefenderPromptMode::AskBeforeRepackInstalls,
             prompt_windows_import: true,
-            library_tile_width: 180.0,
+            library_tile_width: 165.0,
+            keep_screen_awake: true,
         }
     }
 }

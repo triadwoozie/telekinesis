@@ -1,3 +1,4 @@
+pub mod awake;
 pub mod defender;
 #[cfg(target_os = "linux")]
 pub mod deps;

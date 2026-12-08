@@ -1,8 +1,6 @@
 use crate::app::TelekinesisApp;
 use crate::backend::BackendCommand;
-#[cfg(target_os = "linux")]
-use crate::widgets;
-use crate::{icons, theme};
+use crate::{icons, theme, widgets};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
@@ -442,6 +440,21 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 "Uploads normally while downloading; stops automatically once 100% complete unless enabled.",
                             );
 
+                            section_label(ui, "POWER & SLEEP");
+                            if widgets::toggle_switch(
+                                ui,
+                                &mut app.settings.keep_screen_awake,
+                                "Keep Screen Awake During Downloads & Installs",
+                            )
+                            .clicked()
+                            {
+                                changed = true;
+                            }
+                            helper_caption(
+                                ui,
+                                "Prevents system sleep and display idle while repacks are downloading, verifying, or unpacking.",
+                            );
+
                             // 7. WINDOWS DEFENDER (Windows only)
                             #[cfg(target_os = "windows")]
                             {
@@ -704,6 +717,21 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                             });
 
                             ui.add_space(12.0);
+                            section_label(ui, "STORAGE & CACHE");
+                            let staging_bytes = app.prefix_stats.staging_bytes;
+                            let clear_label = format!(
+                                "Clear Temporary Downloads ({})",
+                                tk_core::classifier::format_bytes(staging_bytes)
+                            );
+                            if outline_pill_button(ui, &clear_label).clicked() {
+                                app.send_cmd(BackendCommand::ClearTemporaryDownloads);
+                            }
+                            helper_caption(
+                                ui,
+                                "Deletes inactive partial downloads and cached staging folders in ~/.cache/telekinesis/staging/.",
+                            );
+
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(
                                     "Telekinesis v0.1.0 · Pure-Rust Repack & Prefix Launcher",

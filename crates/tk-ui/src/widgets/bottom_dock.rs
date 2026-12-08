@@ -2,8 +2,8 @@ use crate::widgets::install_verbs::install_status_verb;
 use crate::widgets::spoon_anim::render_spoon_widget;
 use crate::{icons, theme};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Label, Mesh, Rect, RichText, Sense, Stroke,
-    StrokeKind, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind,
+    pos2, vec2,
 };
 use tk_core::classifier::format_bytes;
 use tk_core::{InstallJob, InstallStage};
@@ -84,6 +84,31 @@ pub fn format_dock_footer_metric(job: &InstallJob) -> String {
     }
 }
 
+/// Computes per-segment fill fractions (`0.0..=1.0`) for the 4-segment split progress bar
+/// (`1 Download`, `2 Verify`, `3 Unpack`, `4 Setup`).
+pub fn compute_split_bar_segments(stage: InstallStage, overall_progress: f32) -> [f32; 4] {
+    let step = step_info_for_stage(stage).step_index;
+    let p = overall_progress.clamp(0.0, 1.0);
+    let stage_frac = match step {
+        1 => (p / 0.55).clamp(0.0, 1.0),
+        2 => ((p - 0.55) / 0.10).clamp(0.0, 1.0),
+        3 => ((p - 0.65) / 0.27).clamp(0.0, 1.0),
+        _ => ((p - 0.92) / 0.08).clamp(0.0, 1.0),
+    };
+    let mut out = [0.0_f32; 4];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let seg_num = idx + 1;
+        *slot = if seg_num < step {
+            1.0
+        } else if seg_num == step {
+            stage_frac
+        } else {
+            0.0
+        };
+    }
+    out
+}
+
 pub enum BottomDockAction {
     None,
     OpenDownloads,
@@ -122,7 +147,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
             let alpha = (0.96 * 255.0 * dock_t).round() as u8;
             let p = ui.painter();
 
-            // Surface #1e1f22 (0.96 alpha) + subtle top-center warm ambient wash (#2a2414)
+            // Surface #1e1f22 (0.96 alpha) + top ambient wash clipped strictly inside CornerRadius::same(14)
             p.rect_filled(
                 card_rect,
                 radius,
@@ -132,17 +157,20 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                 card_rect.min,
                 pos2(
                     card_rect.max.x,
-                    (card_rect.min.y + 48.0).min(card_rect.max.y),
+                    (card_rect.min.y + 42.0).min(card_rect.max.y),
                 ),
             );
-            paint_vertical_wash(
-                p,
+            p.rect_filled(
                 wash_rect,
-                Color32::from_rgba_unmultiplied(0x2a, 0x24, 0x14, (140.0 * dock_t).round() as u8),
-                Color32::from_rgba_unmultiplied(0x1e, 0x1f, 0x22, 0),
+                CornerRadius {
+                    nw: 14,
+                    ne: 14,
+                    sw: 0,
+                    se: 0,
+                },
+                Color32::from_rgba_unmultiplied(0x2a, 0x24, 0x14, (90.0 * dock_t).round() as u8),
             );
 
-            // Top rim glow border transitioning from muted Alakazam yellow (#deb032 @ 65%) to #2e3036
             p.rect_stroke(
                 card_rect,
                 radius,
@@ -150,8 +178,8 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                 StrokeKind::Inside,
             );
             let top_rim = Rect::from_min_max(
-                pos2(card_rect.min.x + 12.0, card_rect.min.y),
-                pos2(card_rect.max.x - 12.0, card_rect.min.y + 1.5),
+                pos2(card_rect.min.x + 14.0, card_rect.min.y),
+                pos2(card_rect.max.x - 14.0, card_rect.min.y + 1.5),
             );
             p.rect_filled(
                 top_rim,
@@ -176,7 +204,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                     theme::ACCENT_TELEMETRY,
                 );
                 let pill_w = step_galley.size().x + 18.0;
-                let controls_w = pill_w + 8.0 + 24.0 + 6.0 + 24.0;
+                let controls_w = pill_w + 8.0 + 24.0 + 8.0 + 24.0;
                 let title_max_w = (row1_rect.width() - controls_w - 10.0).max(80.0);
 
                 let title_area = Rect::from_min_max(
@@ -215,7 +243,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                     vec2(24.0, 24.0),
                 );
                 let pause_rect = Rect::from_center_size(
-                    pos2(cancel_rect.min.x - 18.0, row1_rect.center().y),
+                    pos2(cancel_rect.min.x - 8.0 - 12.0, row1_rect.center().y),
                     vec2(24.0, 24.0),
                 );
                 let pill_rect = Rect::from_min_max(
@@ -300,47 +328,47 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                     action = BottomDockAction::Cancel(job.job_id.clone());
                 }
 
-                // Row 2: Glowing Alakazam Yellow Capsule Progress Bar (10px top gap)
+                // Row 2: 4-Segment Split Capsule Progress Bar (height = 8px, 6px gap, zero halo)
                 ui.add_space(10.0);
                 let (bar_rect, _) =
-                    ui.allocate_exact_size(vec2(inner.width(), 9.0), Sense::hover());
+                    ui.allocate_exact_size(vec2(inner.width(), 8.0), Sense::hover());
                 let anim_prog = ctx.animate_value_with_time(
                     egui::Id::new(("dock_prog", &job.job_id)),
                     job.progress.clamp(0.0, 1.0),
                     0.15,
                 );
+                let seg_fills = compute_split_bar_segments(job.stage, anim_prog);
+                let gap = 6.0_f32;
+                let seg_w = ((bar_rect.width() - gap * 3.0) / 4.0).max(16.0);
+                let seg_radius = CornerRadius::same(4);
                 let bp = ui.painter();
-                bp.rect_filled(
-                    bar_rect,
-                    CornerRadius::same(5),
-                    Color32::from_rgb(0x16, 0x17, 0x1a),
-                );
-                bp.rect_stroke(
-                    bar_rect,
-                    CornerRadius::same(5),
-                    Stroke::new(1.0_f32, theme::BORDER),
-                    StrokeKind::Inside,
-                );
-                if anim_prog > 0.005 {
-                    let fill_w = (bar_rect.width() * anim_prog).max(10.0);
-                    let fill_rect =
-                        Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
-                    // Soft 2px #deb032 (35% alpha) outer glow halo
+
+                for (idx, &fill_frac) in seg_fills.iter().enumerate() {
+                    let x0 = bar_rect.min.x + (idx as f32) * (seg_w + gap);
+                    let seg_rect = Rect::from_min_size(
+                        pos2(x0, bar_rect.min.y),
+                        vec2(seg_w, bar_rect.height()),
+                    );
+                    bp.rect_filled(seg_rect, seg_radius, Color32::from_rgb(0x16, 0x17, 0x1a));
                     bp.rect_stroke(
-                        fill_rect.expand(1.5),
-                        CornerRadius::same(6),
-                        Stroke::new(
-                            2.0_f32,
-                            Color32::from_rgba_unmultiplied(0xde, 0xb0, 0x32, 90),
-                        ),
-                        StrokeKind::Outside,
+                        seg_rect,
+                        seg_radius,
+                        Stroke::new(1.0_f32, theme::BORDER),
+                        StrokeKind::Inside,
                     );
-                    paint_horizontal_gradient_capsule(
-                        bp,
-                        fill_rect,
-                        Color32::from_rgb(0x8a, 0x63, 0x19),
-                        Color32::from_rgb(0xde, 0xb0, 0x32),
-                    );
+                    let seg_num = idx + 1;
+                    if fill_frac > 0.005 {
+                        let fill_color = if seg_num < step.step_index {
+                            theme::STATUS_OK
+                        } else {
+                            theme::ACCENT_TELEMETRY
+                        };
+                        let fw = (seg_rect.width() * fill_frac.clamp(0.0, 1.0)).max(6.0);
+                        let fill_rect =
+                            Rect::from_min_size(seg_rect.min, vec2(fw, seg_rect.height()));
+                        bp.with_clip_rect(seg_rect)
+                            .rect_filled(fill_rect, seg_radius, fill_color);
+                    }
                 }
 
                 // Row 3: Rotating Alakazam Verb, Percentage & ETA (8px top gap)
@@ -460,30 +488,6 @@ fn estimate_eta(job: &InstallJob) -> Option<String> {
     None
 }
 
-fn paint_vertical_wash(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
-    let mut mesh = Mesh::default();
-    let idx = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
-    p.add(egui::Shape::mesh(mesh));
-}
-
-fn paint_horizontal_gradient_capsule(p: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
-    let mut mesh = Mesh::default();
-    let idx = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
-    p.add(egui::Shape::mesh(mesh));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +539,20 @@ mod tests {
         assert!(format_dock_footer_metric(&job).contains("12.5 MB/s"));
         job.stage = InstallStage::VerifyingBins;
         assert_eq!(format_dock_footer_metric(&job), "Verified  3 / 5 archives");
+    }
+
+    #[test]
+    fn split_bar_segments_reflect_completed_active_and_upcoming_steps() {
+        let dl = compute_split_bar_segments(InstallStage::Downloading, 0.275);
+        assert!((dl[0] - 0.5).abs() < 1e-3);
+        assert_eq!(dl[1], 0.0);
+        assert_eq!(dl[2], 0.0);
+        assert_eq!(dl[3], 0.0);
+
+        let unpack = compute_split_bar_segments(InstallStage::UnpackingRepack, 0.785);
+        assert_eq!(unpack[0], 1.0);
+        assert_eq!(unpack[1], 1.0);
+        assert!((unpack[2] - 0.5).abs() < 1e-3);
+        assert_eq!(unpack[3], 0.0);
     }
 }

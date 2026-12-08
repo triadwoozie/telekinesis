@@ -151,3 +151,139 @@ pub fn find_primary_game_exe(install_dir: &Path) -> Option<(PathBuf, PeMetadata)
         .next()
         .map(|(_, path, meta)| (path, meta))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum InnoRedistRuntime {
+    VcRedist2015To2022,
+    DotNet,
+    PhysX,
+    OpenAl,
+    DirectX,
+}
+
+impl InnoRedistRuntime {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VcRedist2015To2022 => "Visual C++ 2015-2022 Redistributable",
+            Self::DotNet => ".NET Desktop Runtime",
+            Self::PhysX => "NVIDIA PhysX System Software",
+            Self::OpenAl => "OpenAL Audio Runtime",
+            Self::DirectX => "DirectX End-User Runtime",
+        }
+    }
+}
+
+fn contains_ascii_or_utf16le(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if haystack.len() >= needle_lower.len()
+        && haystack
+            .windows(needle_lower.len())
+            .any(|w| w.eq_ignore_ascii_case(needle_lower))
+    {
+        return true;
+    }
+    let wide_len = needle_lower.len() * 2;
+    if haystack.len() >= wide_len {
+        return haystack.windows(wide_len).any(|w| {
+            needle_lower
+                .iter()
+                .enumerate()
+                .all(|(i, &b)| w[i * 2].to_ascii_lowercase() == b && w[i * 2 + 1] == 0)
+        });
+    }
+    false
+}
+
+/// Scans embedded Inno Setup `SetupLdr` / manifest bytes for redistributable tokens.
+pub fn inspect_inno_setup_bytes(bytes: &[u8]) -> Vec<InnoRedistRuntime> {
+    let mut found = BTreeSet::new();
+    if contains_ascii_or_utf16le(bytes, b"vcredist")
+        || contains_ascii_or_utf16le(bytes, b"vc_redist")
+        || contains_ascii_or_utf16le(bytes, b"vcruntime140")
+    {
+        found.insert(InnoRedistRuntime::VcRedist2015To2022);
+    }
+    if contains_ascii_or_utf16le(bytes, b"dotnet")
+        || contains_ascii_or_utf16le(bytes, b"ndp4")
+        || contains_ascii_or_utf16le(bytes, b"netfx")
+    {
+        found.insert(InnoRedistRuntime::DotNet);
+    }
+    if contains_ascii_or_utf16le(bytes, b"physx") {
+        found.insert(InnoRedistRuntime::PhysX);
+    }
+    if contains_ascii_or_utf16le(bytes, b"openal") || contains_ascii_or_utf16le(bytes, b"oalinst") {
+        found.insert(InnoRedistRuntime::OpenAl);
+    }
+    if contains_ascii_or_utf16le(bytes, b"dxsetup") || contains_ascii_or_utf16le(bytes, b"directx")
+    {
+        found.insert(InnoRedistRuntime::DirectX);
+    }
+    found.into_iter().collect()
+}
+
+/// Inspects `setup.exe` Inno Setup metadata and `_Redist/` directories for required runtimes.
+/// On Linux (`skip_directx == true`), DirectX redistributables are skipped because DXVK/VKD3D-Proton
+/// handles Direct3D 9-12 natively.
+pub fn inspect_repack_dependencies(
+    staging_dir: &Path,
+    install_dir: &Path,
+    skip_directx: bool,
+) -> Vec<InnoRedistRuntime> {
+    let mut found = BTreeSet::new();
+    let setup_exe = staging_dir.join("setup.exe");
+    if let Ok(mut file) = std::fs::File::open(&setup_exe) {
+        use std::io::Read;
+        let mut buf = vec![0u8; 8 * 1024 * 1024];
+        if let Ok(n) = file.read(&mut buf) {
+            for rt in inspect_inno_setup_bytes(&buf[..n]) {
+                found.insert(rt);
+            }
+        }
+    }
+
+    for base in [staging_dir, install_dir] {
+        for sub in ["_Redist", "Redist"] {
+            let dir = base.join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut stack = vec![dir];
+            while let Some(cur) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&cur) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if name.contains("vcredist") || name.contains("vc_redist") {
+                        found.insert(InnoRedistRuntime::VcRedist2015To2022);
+                    } else if name.contains("dotnet")
+                        || name.contains("ndp4")
+                        || name.contains("netfx")
+                    {
+                        found.insert(InnoRedistRuntime::DotNet);
+                    } else if name.contains("physx") {
+                        found.insert(InnoRedistRuntime::PhysX);
+                    } else if name.contains("openal") || name.contains("oalinst") {
+                        found.insert(InnoRedistRuntime::OpenAl);
+                    } else if name.contains("dxsetup") || name.contains("directx") {
+                        found.insert(InnoRedistRuntime::DirectX);
+                    }
+                }
+            }
+        }
+    }
+
+    if skip_directx {
+        found.remove(&InnoRedistRuntime::DirectX);
+    }
+    found.into_iter().collect()
+}

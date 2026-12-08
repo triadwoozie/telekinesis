@@ -225,6 +225,7 @@ pub enum BackendCommand {
     RepatchLinuwuxIni {
         game_id: String,
     },
+    ClearTemporaryDownloads,
 }
 
 #[derive(Debug, Clone)]
@@ -457,6 +458,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                 let paths_tel = paths.clone();
                 tokio::spawn(async move {
                     let mut sys = System::new().ok();
+                    let mut awake_guard = tk_platform::awake::ScreenAwakeGuard::new();
                     let mut interval = tokio::time::interval(Duration::from_secs(2));
                     loop {
                         interval.tick().await;
@@ -501,6 +503,23 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                             }
                         }
+
+                        let has_active_job = {
+                            let guard = db_tel.lock().await;
+                            guard.list_jobs().unwrap_or_default().iter().any(|j| {
+                                matches!(
+                                    j.stage,
+                                    InstallStage::Pending
+                                        | InstallStage::Downloading
+                                        | InstallStage::VerifyingBins
+                                        | InstallStage::PreparingPrefix
+                                        | InstallStage::UnpackingRepack
+                                        | InstallStage::InstallingDependencies
+                                        | InstallStage::FinalizingLibrary
+                                )
+                            })
+                        };
+                        awake_guard.set_active(settings_now.keep_screen_awake && has_active_job);
 
                         let drives = query_drive_spaces(&[
                             settings_now.default_install_dir.as_path(),
@@ -857,7 +876,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             if let Some(tid) = active_torrents.lock().await.remove(&job_id)
                                 && let Some(ref engine) = torrent_engine
                             {
-                                let _ = engine.delete_torrent(tid, true).await;
+                                // Preserve downloaded .bin / torrent files in staging so re-adding resumes
+                                let _ = engine.delete_torrent(tid, false).await;
                             }
                             let g = db.lock().await;
                             let job_opt = g
@@ -867,7 +887,6 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .find(|j| j.job_id == job_id);
                             if let Some(job) = job_opt {
                                 let roots = paths.managed_cleanup_roots();
-                                let _ = safe_delete_managed_dir(&job.staging_dir, &roots);
                                 if job.created_install_dir {
                                     let _ = safe_delete_managed_dir(&job.install_dir, &roots);
                                 }
@@ -876,16 +895,68 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                                 let _ = g.remove_defender_exclusions_by_owner(&job_id);
                                 let _ = g.delete_job(&job_id);
+                                let games = g.list_games().unwrap_or_default();
                                 let _ = event_tx
                                     .send(UiEvent::JobsUpdated(g.list_jobs().unwrap_or_default()))
                                     .await;
+                                drop(g);
+                                let stats = compute_prefix_stats(&paths, &games);
+                                let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
                                 let _ = event_tx
                                     .send(UiEvent::Toast(
-                                        "Install cancelled and cleaned up".to_string(),
+                                        "Install cancelled (partial files cached in staging)"
+                                            .to_string(),
                                     ))
                                     .await;
                                 ctx.request_repaint();
                             }
+                        }
+                        BackendCommand::ClearTemporaryDownloads => {
+                            let (active_staging, games) = {
+                                let g = db.lock().await;
+                                let active: HashSet<PathBuf> = g
+                                    .list_jobs()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|j| {
+                                        matches!(
+                                            j.stage,
+                                            InstallStage::Pending
+                                                | InstallStage::Downloading
+                                                | InstallStage::VerifyingBins
+                                                | InstallStage::PreparingPrefix
+                                                | InstallStage::UnpackingRepack
+                                                | InstallStage::InstallingDependencies
+                                                | InstallStage::FinalizingLibrary
+                                                | InstallStage::Paused
+                                        )
+                                    })
+                                    .map(|j| j.staging_dir)
+                                    .collect();
+                                let games = g.list_games().unwrap_or_default();
+                                (active, games)
+                            };
+                            let roots = paths.managed_cleanup_roots();
+                            let mut freed = 0u64;
+                            if let Ok(entries) = std::fs::read_dir(&paths.staging_dir) {
+                                for entry in entries.flatten() {
+                                    let p = entry.path();
+                                    if active_staging.contains(&p) {
+                                        continue;
+                                    }
+                                    freed += dir_size_bytes(&p);
+                                    let _ = safe_delete_managed_dir(&p, &roots);
+                                }
+                            }
+                            let stats = compute_prefix_stats(&paths, &games);
+                            let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
+                            let _ = event_tx
+                                .send(UiEvent::Toast(format!(
+                                    "Cleared {} of temporary downloads",
+                                    tk_core::classifier::format_bytes(freed)
+                                )))
+                                .await;
+                            ctx.request_repaint();
                         }
                         BackendCommand::QuickDeleteGame {
                             game_id,
@@ -2511,25 +2582,17 @@ async fn run_install_pipeline(
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(ref meta) = pe_meta {
-        for rt in &meta.detected_runtimes {
+    {
+        // Inspect setup.exe Inno Setup metadata + _Redist/ and always skip DirectX on Linux
+        let inno_runtimes =
+            tk_core::pe::inspect_repack_dependencies(&job.staging_dir, &job.install_dir, true);
+        for rt in inno_runtimes {
             let overrides = match rt {
-                tk_core::pe::DetectedRuntime::VcRedist2015To2022 => vec![
+                tk_core::pe::InnoRedistRuntime::VcRedist2015To2022 => vec![
                     ("vcruntime140".to_string(), "native,builtin".to_string()),
                     ("msvcp140".to_string(), "native,builtin".to_string()),
                 ],
-                tk_core::pe::DetectedRuntime::DirectX9 => {
-                    vec![("d3dx9_43".to_string(), "native,builtin".to_string())]
-                }
-                tk_core::pe::DetectedRuntime::XInput => {
-                    vec![("xinput1_3".to_string(), "native,builtin".to_string())]
-                }
-                tk_core::pe::DetectedRuntime::MediaFoundation => {
-                    vec![("mfplat".to_string(), "native,builtin".to_string())]
-                }
-                tk_core::pe::DetectedRuntime::XAudio => {
-                    vec![("xaudio2_7".to_string(), "native,builtin".to_string())]
-                }
+                _ => Vec::new(),
             };
             if let Ok(dep) = install_dll_dependency(
                 &prefix_dir,
@@ -2543,6 +2606,42 @@ async fn run_install_pipeline(
             ) {
                 let g = db.lock().await;
                 let _ = g.add_dependency(&dep);
+            }
+        }
+        if let Some(ref meta) = pe_meta {
+            for rt in &meta.detected_runtimes {
+                if matches!(rt, tk_core::pe::DetectedRuntime::DirectX9) {
+                    continue;
+                }
+                let overrides = match rt {
+                    tk_core::pe::DetectedRuntime::VcRedist2015To2022 => vec![
+                        ("vcruntime140".to_string(), "native,builtin".to_string()),
+                        ("msvcp140".to_string(), "native,builtin".to_string()),
+                    ],
+                    tk_core::pe::DetectedRuntime::XInput => {
+                        vec![("xinput1_3".to_string(), "native,builtin".to_string())]
+                    }
+                    tk_core::pe::DetectedRuntime::MediaFoundation => {
+                        vec![("mfplat".to_string(), "native,builtin".to_string())]
+                    }
+                    tk_core::pe::DetectedRuntime::XAudio => {
+                        vec![("xaudio2_7".to_string(), "native,builtin".to_string())]
+                    }
+                    tk_core::pe::DetectedRuntime::DirectX9 => continue,
+                };
+                if let Ok(dep) = install_dll_dependency(
+                    &prefix_dir,
+                    &game_id,
+                    rt.label(),
+                    DependencyKind::VcRedist,
+                    None,
+                    Vec::new(),
+                    overrides,
+                    unix_now(),
+                ) {
+                    let g = db.lock().await;
+                    let _ = g.add_dependency(&dep);
+                }
             }
         }
     }

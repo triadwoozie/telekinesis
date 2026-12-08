@@ -846,3 +846,46 @@ Achieved=0
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].display_name, "First Blood");
 }
+
+#[test]
+fn inno_setup_dependency_filter_and_defaults_and_staging_cleanup_work() {
+    use tk_core::cleanup::safe_delete_managed_dir;
+    use tk_core::pe::{InnoRedistRuntime, inspect_repack_dependencies};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let install = tmp.path().join("install");
+    let redist = staging.join("_Redist");
+    std::fs::create_dir_all(&redist).unwrap();
+    std::fs::create_dir_all(&install).unwrap();
+
+    // Fake SetupLdr embedded strings + _Redist installers
+    std::fs::write(
+        staging.join("setup.exe"),
+        b"Inno Setup Setup Data (6.2.0) vc_redist.x64.exe dxsetup.exe PhysX_SystemSoftware",
+    )
+    .unwrap();
+    std::fs::write(redist.join("dxsetup.exe"), b"dx").unwrap();
+    std::fs::write(redist.join("oalinst.exe"), b"oal").unwrap();
+
+    let linux_deps = inspect_repack_dependencies(&staging, &install, true);
+    assert!(linux_deps.contains(&InnoRedistRuntime::VcRedist2015To2022));
+    assert!(linux_deps.contains(&InnoRedistRuntime::PhysX));
+    assert!(linux_deps.contains(&InnoRedistRuntime::OpenAl));
+    assert!(!linux_deps.contains(&InnoRedistRuntime::DirectX));
+
+    let win_deps = inspect_repack_dependencies(&staging, &install, false);
+    assert!(win_deps.contains(&InnoRedistRuntime::DirectX));
+
+    // Default tile size 165.0 px & keep_screen_awake = true
+    let settings = Settings::with_defaults(install.clone(), staging.clone());
+    assert_eq!(settings.library_tile_width, 165.0);
+    assert!(settings.keep_screen_awake);
+
+    // Scoped temporary staging cache cleanup
+    let cached_dir = staging.join("deadbeef");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    std::fs::write(cached_dir.join("fg-01.bin"), b"partial").unwrap();
+    safe_delete_managed_dir(&cached_dir, &[staging]).unwrap();
+    assert!(!cached_dir.exists());
+}

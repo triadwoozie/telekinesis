@@ -8,7 +8,6 @@ use eframe::egui::{
 };
 #[cfg(not(target_os = "linux"))]
 use tk_core::GameEntry;
-use tk_core::classifier::format_bytes;
 #[cfg(target_os = "linux")]
 use tk_core::{Fsr4Mode, GameEntry, GamePlatform};
 
@@ -22,17 +21,14 @@ pub struct PosterGridMetrics {
     pub total_card_h: f32,
 }
 
-/// Computes exact 2:3 vertical poster card dimensions dynamically from the available grid width
-/// and target tile width (`130.0..=260.0`), with zero footer strip under the cover.
+/// Computes exact 2:3 vertical poster card dimensions locked strictly to `target_tile_w`
+/// (`130.0..=260.0`, default `165.0`) so toggling the Inspector reflows columns without resizing cards.
 pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> PosterGridMetrics {
-    let target = target_tile_w.clamp(130.0, 260.0);
+    let cover_w = target_tile_w.clamp(130.0, 260.0).round();
     let gutter = 14.0;
-    let cols = ((avail_width + gutter) / (target + gutter))
+    let cols = ((avail_width + gutter) / (cover_w + gutter))
         .floor()
         .max(1.0) as usize;
-    let cover_w = ((avail_width - gutter * (cols - 1) as f32) / cols as f32)
-        .floor()
-        .max(100.0);
     let cover_h = (cover_w * 1.5).round();
     let footer_h = 0.0;
     PosterGridMetrics {
@@ -257,11 +253,20 @@ pub fn render_cover_card(
             });
         }
 
+        let playtime_str = tk_core::format_playtime(game.playtime_seconds);
+        ui.painter().text(
+            pos2(bar.max.x - 8.0, bar.center().y),
+            Align2::RIGHT_CENTER,
+            &playtime_str,
+            FontId::proportional(12.0),
+            Color32::from_rgba_unmultiplied(0xf0, 0xed, 0xe6, (255.0 * scrim_t).round() as u8),
+        );
+
         #[cfg(target_os = "linux")]
-        if game.fsr4_mode != Fsr4Mode::Off {
+        if game.fsr4_mode != Fsr4Mode::Off && bar.width() >= 165.0 {
             let pill = Rect::from_min_size(
-                pos2(bar.max.x - 48.0, bar.center().y - 9.0),
-                vec2(42.0, 18.0),
+                pos2(play_rect.max.x + 6.0, bar.center().y - 9.0),
+                vec2(40.0, 18.0),
             );
             ui.painter().rect_filled(
                 pill,
@@ -346,39 +351,6 @@ pub fn render_cover_card(
             ui.close();
         }
     });
-
-    #[cfg(target_os = "windows")]
-    let runner_label = if is_running {
-        "Running"
-    } else if game.steam_app_id.is_some() {
-        "Installed"
-    } else {
-        "Local"
-    };
-    #[cfg(not(target_os = "windows"))]
-    let runner_label = if is_running {
-        "Running"
-    } else if !game.runner_id.trim().is_empty() {
-        game.runner_id.as_str()
-    } else {
-        match game.platform {
-            GamePlatform::WindowsProton => "Proton-CachyOS",
-            GamePlatform::LinuxNative => "Native Linux",
-        }
-    };
-
-    let playtime_str = tk_core::format_playtime(game.playtime_seconds);
-    let install_size = app
-        .prefix_stats
-        .per_game_bytes
-        .get(&game.game_id)
-        .copied()
-        .map(format_bytes)
-        .unwrap_or_else(|| "—".to_string());
-    resp.on_hover_text(format!(
-        "{}\n{}\nSize: {}\nPlaytime: {}",
-        game.title, runner_label, install_size, playtime_str
-    ));
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -402,25 +374,22 @@ mod tests {
 
     #[test]
     fn poster_grid_metrics_respects_breakpoints_and_2_3_aspect_ratio() {
-        let compact = compute_poster_grid_metrics(500.0, 156.0);
-        assert_eq!(compact.cols, 3);
-        assert_eq!(compact.cover_h, (compact.cover_w * 1.5).round());
-        assert_eq!(compact.total_card_h, compact.cover_h + compact.footer_h);
-
-        let narrow = compute_poster_grid_metrics(900.0, 156.0);
+        let narrow = compute_poster_grid_metrics(900.0, 165.0);
+        assert_eq!(narrow.cover_w, 165.0);
         assert_eq!(narrow.cols, 5);
         assert_eq!(narrow.gutter, 14.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
-        assert_eq!(narrow.total_card_h, narrow.cover_h + narrow.footer_h);
+        assert_eq!(narrow.total_card_h, narrow.cover_h);
 
-        let wide = compute_poster_grid_metrics(1200.0, 156.0);
-        assert_eq!(wide.cols, 7);
+        let wide = compute_poster_grid_metrics(1200.0, 165.0);
+        assert_eq!(wide.cover_w, 165.0);
+        assert_eq!(wide.cols, 6);
         assert_eq!(wide.cover_h, (wide.cover_w * 1.5).round());
-        assert_eq!(wide.total_card_h, wide.cover_h + wide.footer_h);
+        assert_eq!(wide.total_card_h, wide.cover_h);
 
         let large_tiles = compute_poster_grid_metrics(1200.0, 260.0);
+        assert_eq!(large_tiles.cover_w, 260.0);
         assert_eq!(large_tiles.cols, 4);
-        assert!(large_tiles.cover_w >= 260.0);
         assert_eq!(large_tiles.footer_h, 0.0);
         assert_eq!(large_tiles.total_card_h, large_tiles.cover_h);
     }

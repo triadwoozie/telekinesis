@@ -30,7 +30,7 @@ const UNPACKING_VERBS: &[&str] = &[
 const DEPS_VERBS: &[&str] = &["Triangulating", "Focusing", "Synthesizing", "Calibrating"];
 const FINALIZING_VERBS: &[&str] = &["Warping", "Manifesting", "Gleaming", "Polishing"];
 
-/// Cycles through stage-mapped Alakazam moveset verbs every 3.5 seconds.
+/// Cycles through stage-mapped Alakazam moveset verbs every 10 seconds.
 pub fn install_status_verb(stage: InstallStage, elapsed_secs: f64) -> &'static str {
     let pool: &[&str] = match stage {
         InstallStage::Pending | InstallStage::Downloading => DOWNLOADING_VERBS,
@@ -44,7 +44,7 @@ pub fn install_status_verb(stage: InstallStage, elapsed_secs: f64) -> &'static s
         InstallStage::Cancelled => &["Cancelled"],
         InstallStage::Failed => &["Failed"],
     };
-    let idx = ((elapsed_secs.max(0.0) / 3.5).floor() as usize) % pool.len();
+    let idx = ((elapsed_secs.max(0.0) / 10.0).floor() as usize) % pool.len();
     pool[idx]
 }
 
@@ -53,13 +53,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_status_verb_rotates_every_3_5_seconds() {
+    fn install_status_verb_rotates_every_10_seconds() {
         assert_eq!(
             install_status_verb(InstallStage::Downloading, 0.0),
             "Divining"
         );
         assert_eq!(
-            install_status_verb(InstallStage::Downloading, 3.6),
+            install_status_verb(InstallStage::Downloading, 9.9),
+            "Divining"
+        );
+        assert_eq!(
+            install_status_verb(InstallStage::Downloading, 10.1),
             "Siphoning"
         );
         assert_eq!(
@@ -67,11 +71,11 @@ mod tests {
             "Bending"
         );
         assert_eq!(
-            install_status_verb(InstallStage::UnpackingRepack, 3.6),
+            install_status_verb(InstallStage::UnpackingRepack, 10.1),
             "Slicing"
         );
         assert_eq!(
-            install_status_verb(InstallStage::VerifyingBins, 7.1),
+            install_status_verb(InstallStage::VerifyingBins, 20.1),
             "Shielding"
         );
     }

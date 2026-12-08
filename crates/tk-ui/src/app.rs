@@ -11,16 +11,14 @@ use egui::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-#[cfg(target_os = "windows")]
-use tk_core::DefenderPromptMode;
-use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_bytes};
+use tk_core::classifier::{evaluate_system_ram_cap, format_bytes};
 #[cfg(target_os = "linux")]
 use tk_core::lutris::{LutrisDiscoveredGame, PrefixImportMode};
 #[cfg(target_os = "windows")]
 use tk_core::win_import::WindowsDiscoveredGame;
 use tk_core::{
     AppPaths, DefenderExclusionRecord, DriveSpaceInfo, GameEntry, GameSnapshot, InstallJob,
-    InstallStage, PrefixDependency, RamCapMode, RunnerEntry, Settings,
+    InstallStage, PrefixDependency, RunnerEntry, Settings,
 };
 #[cfg(target_os = "linux")]
 use tk_core::{GamePlatform, RunnerKind};
@@ -59,7 +57,7 @@ pub struct LutrisImportModalState {
 }
 
 pub struct TelekinesisApp {
-    backend: BackendHandle,
+    pub(crate) backend: BackendHandle,
     nav: NavHistory,
     pub(crate) right_dock_open: bool,
     pub(crate) inspector_tab: InspectorTab,
@@ -89,8 +87,12 @@ pub struct TelekinesisApp {
     pub(crate) defender_cache: HashMap<String, DefenderStatus>,
     pub(crate) achievements_cache: HashMap<String, Vec<tk_core::achievements::UnlockedAchievement>>,
 
-    preflight: Option<PreFlightState>,
+    pub(crate) preflight: Option<PreFlightState>,
     pub(crate) deps_modal_game_id: Option<String>,
+    pub(crate) browse_tx:
+        tokio::sync::mpsc::UnboundedSender<(crate::views::install_modal::BrowseTarget, PathBuf)>,
+    browse_rx:
+        tokio::sync::mpsc::UnboundedReceiver<(crate::views::install_modal::BrowseTarget, PathBuf)>,
     filter_popover_open: bool,
     quick_magnet_input: String,
 
@@ -127,7 +129,7 @@ pub struct TelekinesisApp {
     pub(crate) defender_status: DefenderComputerStatus,
     pub(crate) defender_exclusions: Vec<DefenderExclusionRecord>,
     pub(crate) quarantine_alerts: Vec<QuarantineAlert>,
-    defender_consent: Option<DefenderConsentState>,
+    pub(crate) defender_consent: Option<DefenderConsentState>,
     #[cfg(target_os = "linux")]
     pub(crate) cpuid_audit: Option<CpuidAuditReport>,
     #[cfg(target_os = "linux")]
@@ -179,8 +181,12 @@ impl TelekinesisApp {
             .cmd_tx
             .try_send(BackendCommand::RefreshDefenderState);
 
+        let (browse_tx, browse_rx) = tokio::sync::mpsc::unbounded_channel();
+
         Self {
             backend,
+            browse_tx,
+            browse_rx,
             nav,
             right_dock_open: false,
             inspector_tab: InspectorTab::Inspector,
@@ -296,6 +302,21 @@ impl TelekinesisApp {
     }
 
     fn drain_events(&mut self) {
+        while let Ok((target, path)) = self.browse_rx.try_recv() {
+            if let Some(modal) = self.preflight.as_mut() {
+                match target {
+                    crate::views::install_modal::BrowseTarget::Source => {
+                        modal.source_input = path.to_string_lossy().to_string();
+                    }
+                    crate::views::install_modal::BrowseTarget::Staging => {
+                        modal.staging_dir = path;
+                    }
+                    crate::views::install_modal::BrowseTarget::InstallDir => {
+                        modal.install_dir = path;
+                    }
+                }
+            }
+        }
         let mut events = Vec::new();
         if let Ok(mut rx) = self.backend.event_rx.lock() {
             while let Ok(ev) = rx.try_recv() {
@@ -944,33 +965,42 @@ impl TelekinesisApp {
                                             filtered_games.into_iter().map(|g| (Some(g), None)),
                                         );
 
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = metrics.gutter;
-                                            for row in items.chunks(metrics.cols) {
-                                                ui.horizontal_top(|ui| {
-                                                ui.spacing_mut().item_spacing.x = metrics.gutter;
-                                                for (g_opt, j_opt) in row {
-                                                    if let Some(g) = g_opt {
-                                                        crate::views::library::render_cover_card(
-                                                            self, ctx, ui, g, metrics,
-                                                        );
-                                                    } else if let Some(j) = j_opt
-                                                        && render_installing_card(
-                                                            ui,
-                                                            j,
-                                                            metrics.cover_w,
-                                                            metrics.cover_h,
-                                                        )
-                                                    {
-                                                        self.send_cmd(
-                                                            BackendCommand::CancelJob {
-                                                                job_id: j.job_id.clone(),
-                                                            },
-                                                        );
+                                        let row_w = metrics.cols as f32 * metrics.cover_w
+                                            + (metrics.cols.saturating_sub(1) as f32)
+                                                * metrics.gutter;
+                                        let side_pad = ((avail - row_w) * 0.5).max(0.0);
+
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            ui.add_space(side_pad);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = metrics.gutter;
+                                                for row in items.chunks(metrics.cols) {
+                                                    ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = metrics.gutter;
+                                                    for (g_opt, j_opt) in row {
+                                                        if let Some(g) = g_opt {
+                                                            crate::views::library::render_cover_card(
+                                                                self, ctx, ui, g, metrics,
+                                                            );
+                                                        } else if let Some(j) = j_opt
+                                                            && render_installing_card(
+                                                                ui,
+                                                                j,
+                                                                metrics.cover_w,
+                                                                metrics.cover_h,
+                                                            )
+                                                        {
+                                                            self.send_cmd(
+                                                                BackendCommand::CancelJob {
+                                                                    job_id: j.job_id.clone(),
+                                                                },
+                                                            );
+                                                        }
                                                     }
+                                                });
                                                 }
                                             });
-                                            }
                                         });
                                     }
                                     ViewMode::List => {
@@ -1019,21 +1049,12 @@ impl TelekinesisApp {
                         .corner_radius(theme::RADIUS_CARD)
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
-                            ui.set_width(220.0);
-                            ui.label(
-                                RichText::new("Card Size")
-                                    .size(theme::FONT_SECTION)
-                                    .strong()
-                                    .color(theme::TEXT_SECTION),
+                            ui.set_width(268.0);
+                            let (_, size_stopped) = render_card_size_slider_row(
+                                ui,
+                                &mut self.settings.library_tile_width,
                             );
-                            let slider_resp = ui.add(
-                                egui::Slider::new(
-                                    &mut self.settings.library_tile_width,
-                                    130.0..=260.0,
-                                )
-                                .suffix(" px"),
-                            );
-                            if slider_resp.drag_stopped() {
+                            if size_stopped {
                                 self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
                             }
                             ui.separator();
@@ -1105,7 +1126,10 @@ impl TelekinesisApp {
                         .interact_pos()
                         .is_some_and(|p| filter_btn_rect.contains(p))
             });
-            if !clicked_toggle && area_resp.response.clicked_elsewhere() {
+            if !ctx.egui_is_using_pointer()
+                && !clicked_toggle
+                && area_resp.response.clicked_elsewhere()
+            {
                 self.filter_popover_open = false;
             }
         }
@@ -1840,6 +1864,16 @@ impl TelekinesisApp {
                                     ui.add_space(6.0);
                                     if widgets::toggle_switch(
                                         ui,
+                                        &mut self.settings.keep_screen_awake,
+                                        "Keep Screen Awake",
+                                    )
+                                    .clicked()
+                                    {
+                                        changed = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if widgets::toggle_switch(
+                                        ui,
                                         &mut self.settings.seed_after_install,
                                         "Seed After Install",
                                     )
@@ -2258,547 +2292,7 @@ impl TelekinesisApp {
     }
 
     fn render_preflight_modal(&mut self, ctx: &egui::Context) {
-        let Some(mut modal) = self.preflight.take() else {
-            return;
-        };
-        let mut keep_open = true;
-        let mut trigger_resolve: Option<String> = None;
-        let mut trigger_install = false;
-
-        let screen_rect = ctx.content_rect();
-        let modal_w = (screen_rect.width() - 48.0).clamp(480.0, 920.0);
-        let modal_h = (screen_rect.height() - 48.0).clamp(360.0, 580.0);
-
-        let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
-        egui::Window::new("Add Repack")
-            .order(egui::Order::Foreground)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
-            .fixed_size(vec2(modal_w, modal_h))
-            .frame(
-                Frame::new()
-                    .fill(theme::CARD_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::RADIUS_CARD)
-                    .inner_margin(Margin::same(24)),
-            )
-            .show(ctx, |ui| {
-                // Header row: title left, 28x28 close button flush top-right
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Install Repack")
-                            .size(theme::FONT_TITLE)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
-                            .clicked()
-                        {
-                            keep_open = false;
-                        }
-                    });
-                });
-                ui.add_space(12.0);
-
-                // Top Source Bar: full-width TextEdit + two uniform 88x30 buttons (Browse, Resolve)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let input_w = (ui.available_width() - 88.0 * 2.0 - 16.0).max(160.0);
-                    ui.add_sized(
-                        vec2(input_w, 30.0),
-                        egui::TextEdit::singleline(&mut modal.source_input)
-                            .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
-                            .vertical_align(Align::Center)
-                            .margin(Margin::symmetric(10, 5)),
-                    );
-                    if widgets::secondary_button(
-                        ui,
-                        Some(icons::FOLDER_OPEN),
-                        "Browse",
-                        Some(88.0),
-                        30.0,
-                    )
-                    .clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Torrent", &["torrent"])
-                            .pick_file()
-                    {
-                        modal.source_input = path.to_string_lossy().to_string();
-                    }
-                    if widgets::primary_button(ui, None, "Resolve", Some(88.0), 30.0).clicked()
-                        && !modal.source_input.trim().is_empty()
-                    {
-                        modal.resolving = true;
-                        modal.error = None;
-                        trigger_resolve = Some(modal.source_input.trim().to_string());
-                    }
-                });
-
-                if modal.resolving {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Resolving torrent metadata...")
-                            .color(theme::ACCENT_TELEMETRY),
-                    );
-                }
-                if let Some(err) = &modal.error {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(err).color(theme::STATUS_ERR));
-                }
-
-                if let Some(resolved) = &modal.resolved {
-                    ui.add_space(12.0);
-                    let has_warning = resolved.verification.has_warning();
-                    let total_selected: u64 = modal
-                        .files
-                        .iter()
-                        .filter(|f| f.selected)
-                        .map(|f| f.size_bytes)
-                        .sum();
-                    let total_all: u64 = modal.files.iter().map(|f| f.size_bytes).sum();
-                    let free_space = self
-                        .drives
-                        .first()
-                        .map(|d| format_bytes(d.available_bytes))
-                        .unwrap_or_else(|| "Unknown".to_string());
-
-                    let footer_reserve = 42.0;
-                    let body_h = (ui.available_height() - footer_reserve).max(160.0);
-
-                    ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
-                        egui_extras::StripBuilder::new(ui)
-                            .size(egui_extras::Size::relative(0.52))
-                            .size(egui_extras::Size::exact(12.0))
-                            .size(egui_extras::Size::remainder())
-                            .horizontal(|mut strip| {
-                                strip.cell(|ui| {
-                                    let left_w = ui.available_width();
-                                    ScrollArea::vertical()
-                                        .id_salt("pf_left_scroll")
-                                        .max_height(body_h)
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            ui.set_width(left_w);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&resolved.title)
-                                                    .size(theme::FONT_SECTION)
-                                                    .strong()
-                                                    .color(theme::TEXT_PRIMARY),
-                                            )
-                                            .wrap(),
-                                        );
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Selected: {} · Target drive free: {}",
-                                                format_bytes(total_selected),
-                                                free_space
-                                            ))
-                                            .size(theme::FONT_CAPTION)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.add_space(10.0);
-
-                                        if has_warning {
-                                            Frame::new()
-                                                .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
-                                                .stroke(Stroke::new(
-                                                    1.0_f32,
-                                                    Color32::from_rgb(0x96, 0x44, 0x3a),
-                                                ))
-                                                .corner_radius(theme::RADIUS_CONTROL)
-                                                .inner_margin(Margin::same(10))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        RichText::new("Unverified Repack Source")
-                                                            .size(theme::FONT_SECTION)
-                                                            .strong()
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                    ui.add_space(3.0);
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(
-                                                                "Missing core repack files or contains non-standard executables. Verify before installing.",
-                                                            )
-                                                            .size(11.5)
-                                                            .color(theme::TEXT_BODY),
-                                                        )
-                                                        .wrap(),
-                                                    );
-                                                    for w in &resolved.verification.structure_warnings {
-                                                        ui.label(
-                                                            RichText::new(format!("• {w}"))
-                                                                .size(11.5)
-                                                                .color(Color32::from_rgb(
-                                                                    0xf0, 0xb8, 0xb0,
-                                                                )),
-                                                        );
-                                                    }
-                                                    for s in &resolved.verification.suspicious_files {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "• Suspicious file: {s}"
-                                                            ))
-                                                            .size(11.5)
-                                                            .color(Color32::from_rgb(
-                                                                0xf0, 0xb8, 0xb0,
-                                                            )),
-                                                        );
-                                                    }
-                                                    ui.add_space(4.0);
-                                                    widgets::checkbox(
-                                                        ui,
-                                                        &mut modal.unverified_acknowledged,
-                                                        "I understand and want to install anyway",
-                                                    );
-                                                });
-                                            ui.add_space(10.0);
-                                        }
-
-                                        widgets::checkbox(
-                                            ui,
-                                            &mut modal.use_temp_staging,
-                                            "Use Temporary Staging Directory (Auto-delete installer files after setup)",
-                                        );
-                                        #[cfg(target_os = "windows")]
-                                        widgets::checkbox(
-                                            ui,
-                                            &mut modal.add_defender_exclusions,
-                                            "Add Windows Defender Exclusions for Staging & Game Folder",
-                                        );
-                                        ui.add_space(8.0);
-
-                                        // Uniform Staging: and Install To: rows (74px label | truncated path | 76x28 Change)
-                                        let path_col_w = (left_w - 74.0 - 76.0 - 16.0).max(80.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            ui.allocate_ui_with_layout(
-                                                vec2(74.0, 28.0),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new("Staging:")
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                },
-                                            );
-                                            ui.allocate_ui_with_layout(
-                                                vec2(path_col_w, 28.0),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    let p = modal.staging_dir.to_string_lossy();
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(p.as_ref())
-                                                                .color(theme::TEXT_MUTED),
-                                                        )
-                                                        .truncate(),
-                                                    )
-                                                    .on_hover_text(p.as_ref());
-                                                },
-                                            );
-                                            if ui
-                                                .add_sized(
-                                                    [76.0, 28.0],
-                                                    egui::Button::new("Change"),
-                                                )
-                                                .clicked()
-                                                && let Some(dir) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                            {
-                                                modal.staging_dir = dir;
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            ui.allocate_ui_with_layout(
-                                                vec2(74.0, 28.0),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new("Install To:")
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                },
-                                            );
-                                            ui.allocate_ui_with_layout(
-                                                vec2(path_col_w, 28.0),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    let p = modal.install_dir.to_string_lossy();
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(p.as_ref())
-                                                                .color(theme::TEXT_MUTED),
-                                                        )
-                                                        .truncate(),
-                                                    )
-                                                    .on_hover_text(p.as_ref());
-                                                },
-                                            );
-                                            if ui
-                                                .add_sized(
-                                                    [76.0, 28.0],
-                                                    egui::Button::new("Change"),
-                                                )
-                                                .clicked()
-                                                && let Some(dir) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                            {
-                                                modal.install_dir = dir;
-                                            }
-                                        });
-                                        ui.add_space(8.0);
-
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            ui.allocate_ui_with_layout(
-                                                vec2(74.0, 28.0),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new("RAM Limit:")
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                },
-                                            );
-                                            egui::ComboBox::from_id_salt("pf_ram_limit")
-                                                .selected_text(modal.ram_cap_mode.label())
-                                                .show_ui(ui, |ui| {
-                                                    for m in [
-                                                        RamCapMode::Auto,
-                                                        RamCapMode::Limit2Gb,
-                                                        RamCapMode::Limit4Gb,
-                                                        RamCapMode::Uncapped,
-                                                    ] {
-                                                        ui.selectable_value(
-                                                            &mut modal.ram_cap_mode,
-                                                            m,
-                                                            m.label(),
-                                                        );
-                                                    }
-                                                });
-                                        });
-                                    });
-                                });
-
-                                strip.empty();
-
-                                // Right Pane: Dedicated Full-Height File & Optional Pack Selector
-                                strip.cell(|ui| {
-                                    let right_w = ui.available_width();
-                                    Frame::new()
-                                        .fill(theme::INSET_BG)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(theme::RADIUS_CONTROL)
-                                        .inner_margin(Margin::same(12))
-                                        .show(ui, |ui| {
-                                            let panel_inner_w = (right_w - 24.0).max(160.0);
-                                            let panel_inner_h = (body_h - 24.0).max(120.0);
-                                            ui.set_width(panel_inner_w);
-                                            ui.set_height(panel_inner_h);
-
-                                let mut all_opt = modal
-                                    .files
-                                    .iter()
-                                    .filter(|f| !matches!(f.category, FitGirlFileCategory::CoreRequired))
-                                    .all(|f| f.selected);
-                                if widgets::checkbox(
-                                    ui,
-                                    &mut all_opt,
-                                    "Select All Languages & Optional Packs",
-                                )
-                                .clicked()
-                                {
-                                    for f in &mut modal.files {
-                                        if !matches!(f.category, FitGirlFileCategory::CoreRequired) {
-                                            f.selected = all_opt;
-                                        }
-                                    }
-                                }
-
-                                let langs: Vec<String> = modal
-                                    .files
-                                    .iter()
-                                    .filter(|f| f.selected)
-                                    .filter_map(|f| match &f.category {
-                                        FitGirlFileCategory::Language { label, .. } => {
-                                            Some(label.clone())
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect();
-                                let lang_summary = if langs.is_empty() {
-                                    "Core only".to_string()
-                                } else {
-                                    format!("{} selected", langs.join(", "))
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{lang_summary} · {} / {}",
-                                        format_bytes(total_selected),
-                                        format_bytes(total_all)
-                                    ))
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_MUTED),
-                                );
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-
-                                let list_h = ui.available_height().max(80.0);
-                                ScrollArea::vertical()
-                                    .id_salt("repack_files_scroll")
-                                    .max_height(list_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.set_width(panel_inner_w);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                        for f in &mut modal.files {
-                                            let is_core = matches!(
-                                                f.category,
-                                                FitGirlFileCategory::CoreRequired
-                                            );
-                                            let display_name = match &f.category {
-                                                FitGirlFileCategory::Language { label, .. } => {
-                                                    format!("Language: {label}")
-                                                }
-                                                FitGirlFileCategory::Optional { label, .. } => {
-                                                    format!("Optional: {label}")
-                                                }
-                                                FitGirlFileCategory::CoreRequired => f
-                                                    .relative_path
-                                                    .rsplit(['/', '\\'])
-                                                    .next()
-                                                    .unwrap_or(&f.relative_path)
-                                                    .to_string(),
-                                            };
-                                            ui.horizontal(|ui| {
-                                                let size_str = format_bytes(f.size_bytes);
-                                                let name_w = (panel_inner_w - 76.0).max(90.0);
-                                                ui.allocate_ui(vec2(name_w, 22.0), |ui| {
-                                                    if is_core {
-                                                        let mut locked = true;
-                                                        ui.add_enabled_ui(false, |ui| {
-                                                            widgets::checkbox(
-                                                                ui,
-                                                                &mut locked,
-                                                                &display_name,
-                                                            );
-                                                        });
-                                                    } else {
-                                                        widgets::checkbox(
-                                                            ui,
-                                                            &mut f.selected,
-                                                            &display_name,
-                                                        );
-                                                    }
-                                                });
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(size_str)
-                                                                .size(theme::FONT_CAPTION)
-                                                                .color(theme::TEXT_MUTED),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        }
-                                        });
-                                    });
-                            });
-                            });
-                        });
-                    });
-
-                    ui.add_space(4.0);
-                    ui.separator();
-                    let can_install =
-                        !resolved.verification.has_warning() || modal.unverified_acknowledged;
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), 34.0),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add_enabled_ui(can_install, |ui| {
-                            if widgets::primary_button(
-                                ui,
-                                Some(icons::DOWNLOAD_SIMPLE),
-                                "Install",
-                                Some(112.0),
-                                32.0,
-                            )
-                            .clicked()
-                            {
-                                trigger_install = true;
-                            }
-                        });
-                        if widgets::secondary_button(ui, None, "Cancel", Some(96.0), 32.0)
-                            .clicked()
-                        {
-                            keep_open = false;
-                        }
-                        },
-                    );
-                }
-            });
-
-        if let Some(uri) = trigger_resolve {
-            self.send_cmd(BackendCommand::ResolveRepack { source_uri: uri });
-        }
-        if trigger_install {
-            if let Some(resolved) = &modal.resolved {
-                let ram_decision = evaluate_system_ram_cap(modal.ram_cap_mode);
-                let selected_files: Vec<usize> = modal
-                    .files
-                    .iter()
-                    .filter(|f| f.selected)
-                    .map(|f| f.index)
-                    .collect();
-                #[cfg(target_os = "windows")]
-                let ask_defender = self.settings.defender_prompt_mode
-                    == DefenderPromptMode::AskBeforeRepackInstalls;
-                #[cfg(not(target_os = "windows"))]
-                let ask_defender = false;
-
-                if ask_defender {
-                    self.defender_consent = Some(DefenderConsentState {
-                        title: resolved.title.clone(),
-                        source_uri: modal.source_input.trim().to_string(),
-                        staging_dir: modal.staging_dir.clone(),
-                        install_dir: modal.install_dir.clone(),
-                        auto_cleanup: modal.use_temp_staging,
-                        ram_cap_mb: ram_decision.effective_mb,
-                        selected_files,
-                    });
-                } else {
-                    self.send_cmd(BackendCommand::StartInstall {
-                        title: resolved.title.clone(),
-                        source_uri: modal.source_input.trim().to_string(),
-                        staging_dir: modal.staging_dir.clone(),
-                        install_dir: modal.install_dir.clone(),
-                        auto_cleanup: modal.use_temp_staging,
-                        ram_cap_mb: ram_decision.effective_mb,
-                        selected_files,
-                        add_defender_exclusions: modal.add_defender_exclusions,
-                    });
-                    self.nav.push(NavRoute::Downloads);
-                }
-            }
-            keep_open = false;
-        }
-        if keep_open {
-            self.preflight = Some(modal);
-        }
+        crate::views::install_modal::render_install_modal(self, ctx);
     }
 
     #[cfg(target_os = "linux")]
@@ -3589,7 +3083,7 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     cancel_clicked
 }
 
-fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {
+pub(crate) fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {
     let dim_t = ctx.animate_bool_with_time(egui::Id::new((id, "dim")), true, 0.12);
     let settle_t = ctx.animate_bool_with_time(egui::Id::new((id, "settle")), true, 0.14);
     let alpha = (150.0 * dim_t).round().clamp(0.0, 255.0) as u8;
@@ -3603,6 +3097,79 @@ fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {
         Color32::from_black_alpha(alpha),
     );
     8.0 * (1.0 - settle_t)
+}
+
+fn render_card_size_slider_row(ui: &mut Ui, value: &mut f32) -> (bool, bool) {
+    let mut changed = false;
+    let mut drag_stopped = false;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new("Card Size")
+                    .size(theme::FONT_CAPTION)
+                    .strong()
+                    .color(theme::TEXT_SECTION),
+            );
+
+            let slider_w = 130.0_f32;
+            let (track_hit, resp) =
+                ui.allocate_exact_size(vec2(slider_w, 20.0), Sense::click_and_drag());
+            if (resp.dragged() || resp.clicked())
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let t = ((pos.x - track_hit.min.x) / track_hit.width()).clamp(0.0, 1.0);
+                *value = (130.0 + t * (260.0 - 130.0)).round();
+                changed = true;
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                drag_stopped = true;
+            }
+
+            let (pill_rect, _) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::hover());
+
+            let t = ((*value - 130.0) / (260.0 - 130.0)).clamp(0.0, 1.0);
+            let track_rect = Rect::from_center_size(track_hit.center(), vec2(slider_w, 4.0));
+            let p = ui.painter();
+            p.rect_filled(
+                track_rect,
+                CornerRadius::same(2),
+                Color32::from_rgb(0x2e, 0x30, 0x36),
+            );
+            let fill_w = (track_rect.width() * t).max(0.0);
+            if fill_w > 0.5 {
+                p.rect_filled(
+                    Rect::from_min_size(track_rect.min, vec2(fill_w, 4.0)),
+                    CornerRadius::same(2),
+                    Color32::from_rgb(0xde, 0xb0, 0x32),
+                );
+            }
+            let thumb_x = track_rect.min.x + fill_w;
+            p.circle_filled(
+                pos2(thumb_x, track_rect.center().y),
+                6.0,
+                Color32::from_rgb(0xf0, 0xed, 0xe6),
+            );
+
+            p.rect_filled(pill_rect, CornerRadius::same(255), theme::INSET_BG);
+            p.rect_stroke(
+                pill_rect,
+                CornerRadius::same(255),
+                Stroke::new(1.0_f32, theme::BORDER),
+                StrokeKind::Inside,
+            );
+            p.text(
+                pill_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("{} px", value.round() as i32),
+                egui::FontId::monospace(10.5),
+                theme::TEXT_PRIMARY,
+            );
+        },
+    );
+    (changed, drag_stopped)
 }
 
 fn push_sample(buf: &mut VecDeque<f32>, val: f32) {
