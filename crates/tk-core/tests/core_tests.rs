@@ -181,6 +181,7 @@ fn sqlite_persistence_round_trips() {
         steam_app_id: Some(12345),
         cover_path: None,
         hero_path: None,
+        banner_path: None,
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: Fsr4Mode::Rdna4,
         fsr4_indicator: true,
@@ -556,7 +557,21 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
     )
     .unwrap();
     std::fs::write(cover_dir.join("blender.png"), b"png").unwrap();
-    std::fs::write(banner_dir.join("blender.jpg"), b"jpg").unwrap();
+    let mut wide_jpg = Vec::new();
+    image::DynamicImage::new_rgb8(460, 215)
+        .write_to(
+            &mut std::io::Cursor::new(&mut wide_jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let mut tiny_jpg = Vec::new();
+    image::DynamicImage::new_rgb8(184, 69)
+        .write_to(
+            &mut std::io::Cursor::new(&mut tiny_jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    std::fs::write(banner_dir.join("blender.jpg"), &wide_jpg).unwrap();
 
     // Banner-only game should NOT populate cover_path from banners/
     std::fs::write(
@@ -564,7 +579,15 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
         "game:\n  exe: /usr/bin/true\n",
     )
     .unwrap();
-    std::fs::write(banner_dir.join("banner-only.jpg"), b"jpg").unwrap();
+    std::fs::write(banner_dir.join("banner-only.jpg"), &wide_jpg).unwrap();
+
+    // Tiny 184x69 Lutris banner must be rejected
+    std::fs::write(
+        games_dir.join("tiny-banner-3.yml"),
+        "game:\n  exe: /usr/bin/true\n",
+    )
+    .unwrap();
+    std::fs::write(banner_dir.join("tiny-banner.jpg"), &tiny_jpg).unwrap();
 
     let conn = Connection::open(data_dir.join("pga.db")).unwrap();
     conn.execute_batch(
@@ -577,7 +600,8 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
         INSERT INTO games (name, slug, runner, executable, directory, configpath, installed)
         VALUES
             ('Blender', 'blender', 'linux', NULL, '', 'blender-1', 1),
-            ('Banner Only', 'banner-only', 'linux', NULL, '', 'banner-only-2', 1);
+            ('Banner Only', 'banner-only', 'linux', NULL, '', 'banner-only-2', 1),
+            ('Tiny Banner', 'tiny-banner', 'linux', NULL, '', 'tiny-banner-3', 1);
         "#,
     )
     .unwrap();
@@ -593,6 +617,9 @@ fn lutris_cover_priority_prefers_coverart_over_banners() {
         banner_only.hero_path,
         Some(banner_dir.join("banner-only.jpg"))
     );
+
+    let tiny_banner = found.iter().find(|g| g.slug == "tiny-banner").unwrap();
+    assert_eq!(tiny_banner.hero_path, None);
 
     let entry = convert_lutris_game(
         banner_only,
@@ -812,6 +839,7 @@ Achieved=0
         steam_app_id: Some(12345),
         cover_path: None,
         hero_path: None,
+        banner_path: None,
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: tk_core::Fsr4Mode::Off,
         fsr4_indicator: false,
@@ -1227,6 +1255,7 @@ fn remove_game_entry_only_preserves_install_dir_and_clears_db_and_art() {
         steam_app_id: Some(1091500),
         cover_path: Some(cover_file.clone()),
         hero_path: None,
+        banner_path: None,
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: Fsr4Mode::Off,
         fsr4_indicator: false,
@@ -1341,6 +1370,7 @@ fn steam_emulator_achievement_scanning_across_goldberg_codex_rune_works() {
         steam_app_id: None,
         cover_path: None,
         hero_path: None,
+        banner_path: None,
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: Fsr4Mode::Off,
         fsr4_indicator: false,
@@ -1449,6 +1479,7 @@ fn uninstall_game_keep_metadata_preserves_prefix_and_sets_flag() {
         steam_app_id: None,
         cover_path: None,
         hero_path: None,
+        banner_path: None,
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: Fsr4Mode::Off,
         fsr4_indicator: false,

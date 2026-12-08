@@ -624,9 +624,10 @@ impl TelekinesisApp {
         game: &GameEntry,
     ) -> Option<egui::TextureHandle> {
         let path = game
-            .hero_path
+            .banner_path
             .as_ref()
             .filter(|p| p.exists())
+            .or_else(|| game.hero_path.as_ref().filter(|p| p.exists()))
             .or_else(|| game.cover_path.as_ref().filter(|p| p.exists()))?;
         self.art_cache.get_or_request(
             &self.backend.rt_handle,

@@ -156,6 +156,7 @@ impl Database {
             ("source_uri", "TEXT"),
             ("cached_torrent_path", "TEXT"),
             ("selected_packs_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("banner_path", "TEXT"),
         ] {
             self.ensure_column("games", col, decl)?;
         }
@@ -328,11 +329,12 @@ impl Database {
                 platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path,
                 lutris_slug, linuwux_config_json,
                 install_origin, created_prefix_path, created_shortcut_path, staging_path,
-                working_dir, is_uninstalled, source_uri, cached_torrent_path, selected_packs_json
+                working_dir, is_uninstalled, source_uri, cached_torrent_path, selected_packs_json,
+                banner_path
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-                ?33, ?34, ?35, ?36
+                ?33, ?34, ?35, ?36, ?37
             )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
@@ -369,7 +371,8 @@ impl Database {
                 is_uninstalled = excluded.is_uninstalled,
                 source_uri = excluded.source_uri,
                 cached_torrent_path = excluded.cached_torrent_path,
-                selected_packs_json = excluded.selected_packs_json
+                selected_packs_json = excluded.selected_packs_json,
+                banner_path = excluded.banner_path
             "#,
             params![
                 game.game_id,
@@ -422,6 +425,9 @@ impl Database {
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string()),
                 selected_packs_json,
+                game.banner_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
             ],
         )?;
         let effective_working_dir = game
@@ -467,6 +473,7 @@ impl Database {
             let app_id: Option<i64> = row.get("steam_app_id")?;
             let cover: Option<String> = row.get("cover_path")?;
             let hero: Option<String> = row.get("hero_path")?;
+            let banner: Option<String> = row.get("banner_path")?;
             let fsr4_s: String = row.get("fsr4_mode")?;
             let playtime: i64 = row.get("playtime_seconds")?;
             let platform_s: String = row.get("platform")?;
@@ -498,6 +505,7 @@ impl Database {
                 steam_app_id: app_id.and_then(|v| u32::try_from(v).ok()),
                 cover_path: cover.map(PathBuf::from),
                 hero_path: hero.map(PathBuf::from),
+                banner_path: banner.map(PathBuf::from),
                 runner_id: row.get("runner_id")?,
                 fsr4_mode: Fsr4Mode::from_db(&fsr4_s),
                 fsr4_indicator: row.get::<_, i64>("fsr4_indicator")? != 0,

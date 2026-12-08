@@ -315,6 +315,7 @@ mod tests {
             steam_app_id: None,
             cover_path: None,
             hero_path: None,
+            banner_path: None,
             runner_id: "Proton-CachyOS".to_string(),
             fsr4_mode: fsr4,
             fsr4_indicator: false,

@@ -144,6 +144,7 @@ async fn e2e_repack_pipeline_test_torrent() {
         steam_app_id: steam_art.as_ref().map(|a| a.app_id),
         cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
         hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+        banner_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
         runner_id: "Proton-CachyOS".to_string(),
         fsr4_mode: Fsr4Mode::Rdna4,
         fsr4_indicator: false,

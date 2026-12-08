@@ -462,11 +462,28 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 }
                                 replaced = true;
                             }
+                            let hero_high_res = is_high_res_banner(game.hero_path.as_deref());
+                            if !hero_high_res && game.hero_path.is_some() {
+                                game.hero_path = None;
+                            }
+                            if !is_high_res_banner(game.banner_path.as_deref()) {
+                                if hero_high_res {
+                                    game.banner_path = game.hero_path.clone();
+                                    let g = db_art.lock().await;
+                                    if g.upsert_game(&game).is_ok() {
+                                        updated_local = true;
+                                    }
+                                } else {
+                                    game.banner_path = None;
+                                }
+                            }
                             let cover_missing = game
                                 .cover_path
                                 .as_deref()
                                 .is_none_or(|p| !p.exists() || std::fs::metadata(p).is_ok_and(|m| m.len() == 0));
+                            let banner_missing = !is_high_res_banner(game.banner_path.as_deref());
                             let still_needs_vertical = cover_missing
+                                || banner_missing
                                 || (!replaced
                                     && game.cover_path.as_deref().is_some_and(is_landscape_image));
                             if still_needs_vertical {
@@ -508,22 +525,32 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     .ok()
                                     .flatten()
                             };
-                            if let Some(art) = resolved_art
-                                && art.cover_path.exists()
-                                && (!had_existing_cover || !is_landscape_image(&art.cover_path))
-                            {
-                                if game.steam_app_id.is_none() {
-                                    game.steam_app_id = Some(art.app_id);
-                                }
-                                game.cover_path = Some(art.cover_path);
-                                if game.hero_path.as_deref().is_none_or(|p| !p.exists())
-                                    && art.hero_path.exists()
+                            if let Some(art) = resolved_art {
+                                let mut changed = false;
+                                if art.cover_path.exists()
+                                    && (!had_existing_cover || !is_landscape_image(&art.cover_path))
                                 {
-                                    game.hero_path = Some(art.hero_path);
+                                    if game.steam_app_id.is_none() {
+                                        game.steam_app_id = Some(art.app_id);
+                                    }
+                                    game.cover_path = Some(art.cover_path);
+                                    changed = true;
                                 }
-                                let g = db_art.lock().await;
-                                if g.upsert_game(&game).is_ok() {
-                                    updated_steam = true;
+                                if is_high_res_banner(Some(&art.hero_path)) {
+                                    if !is_high_res_banner(game.hero_path.as_deref()) {
+                                        game.hero_path = Some(art.hero_path.clone());
+                                        changed = true;
+                                    }
+                                    if !is_high_res_banner(game.banner_path.as_deref()) {
+                                        game.banner_path = Some(art.hero_path);
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    let g = db_art.lock().await;
+                                    if g.upsert_game(&game).is_ok() {
+                                        updated_steam = true;
+                                    }
                                 }
                             }
                         }
@@ -882,6 +909,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             hero_path: steam_art
                                                 .as_ref()
                                                 .map(|a| a.hero_path.clone()),
+                                            banner_path: steam_art
+                                                .as_ref()
+                                                .map(|a| a.hero_path.clone())
+                                                .filter(|p| p.exists()),
                                             runner_id,
                                             fsr4_mode: if platform == GamePlatform::WindowsProton {
                                                 Fsr4Mode::Rdna4
@@ -1199,6 +1230,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             steam_app_id: None,
                                             cover_path: None,
                                             hero_path: None,
+                                            banner_path: None,
                                             runner_id: "Native".to_string(),
                                             fsr4_mode: Fsr4Mode::Off,
                                             fsr4_indicator: false,
@@ -1437,6 +1469,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     steam_app_id: Some(app_id),
                                     cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
                                     hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+                                    banner_path: steam_art
+                                        .as_ref()
+                                        .map(|a| a.hero_path.clone())
+                                        .filter(|p| p.exists()),
                                     runner_id: if cfg!(target_os = "windows") {
                                         "Native".to_string()
                                     } else {
@@ -1632,6 +1668,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     steam_app_id: final_appid,
                                     cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
                                     hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+                                    banner_path: steam_art
+                                        .as_ref()
+                                        .map(|a| a.hero_path.clone())
+                                        .filter(|p| p.exists()),
                                     runner_id,
                                     fsr4_mode: if platform == GamePlatform::WindowsProton {
                                         Fsr4Mode::Rdna4
@@ -2116,7 +2156,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .cover_path
                                 .as_ref()
                                 .is_none_or(|p| !p.exists());
-                            if (appid_changed && game.steam_app_id.is_some()) || cover_missing {
+                            let banner_missing = !is_high_res_banner(game.banner_path.as_deref());
+                            if (appid_changed && game.steam_app_id.is_some())
+                                || cover_missing
+                                || banner_missing
+                            {
                                 let db_c = Arc::clone(&db);
                                 let tx = event_tx.clone();
                                 let ctx_c = ctx.clone();
@@ -2154,8 +2198,13 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             .into_iter()
                                             .find(|x| x.game_id == game_id)
                                         {
-                                            updated.cover_path = Some(art.cover_path);
-                                            updated.hero_path = Some(art.hero_path);
+                                            if updated.cover_path.as_deref().is_none_or(|p| !p.exists()) {
+                                                updated.cover_path = Some(art.cover_path);
+                                            }
+                                            if is_high_res_banner(Some(&art.hero_path)) {
+                                                updated.hero_path = Some(art.hero_path.clone());
+                                                updated.banner_path = Some(art.hero_path);
+                                            }
                                             if updated.steam_app_id.is_none() {
                                                 updated.steam_app_id = Some(art.app_id);
                                             }
@@ -2213,8 +2262,66 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             if let Some(gm) = game_opt {
                                 let status = check_defender_status(&gm.install_dir);
                                 let _ = event_tx
-                                    .send(UiEvent::DefenderLoaded { game_id, status })
+                                    .send(UiEvent::DefenderLoaded {
+                                        game_id: game_id.clone(),
+                                        status,
+                                    })
                                     .await;
+                                if !is_high_res_banner(gm.banner_path.as_deref()) {
+                                    let db_c = Arc::clone(&db);
+                                    let tx = event_tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    let client = http_client.clone();
+                                    let art_dir = paths.art_dir.clone();
+                                    let steam_app_id = gm.steam_app_id;
+                                    let title = gm.title.clone();
+                                    tokio::spawn(async move {
+                                        let art = if let Some(aid) = steam_app_id {
+                                            match tk_core::steam::resolve_steam_art_by_appid(
+                                                &client, aid, &art_dir,
+                                            )
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                            {
+                                                Some(a) => Some(a),
+                                                None => resolve_steam_art(&client, &title, &art_dir)
+                                                    .await
+                                                    .ok()
+                                                    .flatten(),
+                                            }
+                                        } else {
+                                            resolve_steam_art(&client, &title, &art_dir)
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                        };
+                                        if let Some(art) = art
+                                            && is_high_res_banner(Some(&art.hero_path))
+                                        {
+                                            let g = db_c.lock().await;
+                                            if let Some(mut updated) = g
+                                                .list_games()
+                                                .unwrap_or_default()
+                                                .into_iter()
+                                                .find(|x| x.game_id == game_id)
+                                            {
+                                                updated.hero_path = Some(art.hero_path.clone());
+                                                updated.banner_path = Some(art.hero_path);
+                                                if updated.steam_app_id.is_none() {
+                                                    updated.steam_app_id = Some(art.app_id);
+                                                }
+                                                let _ = g.upsert_game(&updated);
+                                                let _ = tx
+                                                    .send(UiEvent::GamesUpdated(
+                                                        g.list_games().unwrap_or_default(),
+                                                    ))
+                                                    .await;
+                                                ctx_c.request_repaint();
+                                            }
+                                        }
+                                    });
+                                }
                             }
                             ctx.request_repaint();
                         }
@@ -3648,6 +3755,12 @@ async fn run_install_pipeline(
             hero_path: prev
                 .hero_path
                 .or_else(|| steam_art.as_ref().map(|a| a.hero_path.clone())),
+            banner_path: prev.banner_path.or_else(|| {
+                steam_art
+                    .as_ref()
+                    .map(|a| a.hero_path.clone())
+                    .filter(|p| p.exists())
+            }),
             runner_id: if prev.runner_id.is_empty() {
                 cachy_runner_id
             } else {
@@ -3706,6 +3819,10 @@ async fn run_install_pipeline(
             steam_app_id,
             cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
             hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+            banner_path: steam_art
+                .as_ref()
+                .map(|a| a.hero_path.clone())
+                .filter(|p| p.exists()),
             runner_id: cachy_runner_id,
             fsr4_mode: if cfg!(target_os = "linux") {
                 Fsr4Mode::Rdna4
@@ -4082,6 +4199,10 @@ async fn reinstall_game_task(
         selected_packs,
     )
     .await;
+}
+
+fn is_high_res_banner(path: Option<&std::path::Path>) -> bool {
+    path.is_some_and(|p| image::image_dimensions(p).is_ok_and(|(w, _)| w >= 400))
 }
 
 fn unix_now() -> i64 {

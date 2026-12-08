@@ -308,6 +308,8 @@ pub struct GameEntry {
     pub steam_app_id: Option<u32>,
     pub cover_path: Option<PathBuf>,
     pub hero_path: Option<PathBuf>,
+    #[serde(default)]
+    pub banner_path: Option<PathBuf>,
     pub runner_id: String,
     pub fsr4_mode: Fsr4Mode,
     pub fsr4_indicator: bool,

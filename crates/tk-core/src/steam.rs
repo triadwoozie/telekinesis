@@ -249,8 +249,27 @@ async fn try_fetch_hero_art(client: &reqwest::Client, app_id: u32, dest: &Path) 
         format!(
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_hero.jpg"
         ),
+        format!(
+            "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{app_id}/header_2x.jpg"
+        ),
+        format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header_2x.jpg"
+        ),
+        format!(
+            "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"
+        ),
+        format!("https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/header.jpg"),
     ];
-    download_first_valid_image(client, &urls, dest).await
+    if download_first_valid_image(client, &urls, dest).await {
+        return true;
+    }
+    if let Some(local) = find_local_steam_librarycache_cover(app_id)
+        && is_landscape_image(&local)
+        && tokio::fs::copy(&local, dest).await.is_ok()
+    {
+        return true;
+    }
+    false
 }
 
 async fn search_steam_app_by_title(

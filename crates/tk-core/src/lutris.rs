@@ -470,7 +470,8 @@ fn build_discovered_game(
     let gamescope_args = build_lutris_gamescope_args(&game_cfg.system, global_sys);
 
     let cover_path = find_lutris_art(&data_dir.join("coverart"), &slug);
-    let hero_path = find_lutris_art(&data_dir.join("banners"), &slug);
+    let hero_path = find_lutris_art(&data_dir.join("banners"), &slug)
+        .filter(|p| image::image_dimensions(p).is_ok_and(|(w, _)| w >= 400));
 
     let already_imported = existing_slugs.contains(slug.as_str())
         || existing_exes.contains(&canonical_or_raw(&exe_path));
@@ -642,6 +643,7 @@ pub fn convert_lutris_game(
         steam_app_id: None,
         cover_path: item.cover_path.clone(),
         hero_path: item.hero_path.clone(),
+        banner_path: item.hero_path.clone(),
         runner_id,
         fsr4_mode,
         fsr4_indicator: false,

@@ -16,7 +16,7 @@ impl ArtKind {
         match self {
             Self::Cover => (300, 450),
             Self::Hero => (960, 310),
-            Self::Banner => (1024, 1024),
+            Self::Banner => (1920, 1920),
         }
     }
 

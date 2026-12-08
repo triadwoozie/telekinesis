@@ -211,20 +211,11 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let has_cover = game.cover_path.is_some();
-        let edit_w = if has_cover {
-            (ui.available_width() - 68.0 - 6.0).max(100.0)
-        } else {
-            ui.available_width()
-        };
-        if widgets::secondary_button(
-            ui,
-            Some(icons::PACKAGE),
-            "Set Custom Cover Art...",
-            Some(edit_w),
-            26.0,
-        )
-        .clicked()
+        let has_art = game.cover_path.is_some() || game.banner_path.is_some();
+        let reset_w = if has_art { 60.0 + 6.0 } else { 0.0 };
+        let half_w = ((ui.available_width() - reset_w - 6.0) * 0.5).max(80.0);
+        if widgets::secondary_button(ui, Some(icons::PACKAGE), "Change Cover", Some(half_w), 26.0)
+            .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
@@ -235,10 +226,27 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             }
             app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
         }
-        if has_cover && widgets::secondary_button(ui, None, "Reset", Some(68.0), 26.0).clicked() {
+        if widgets::secondary_button(ui, None, "Change Banner", Some(half_w), 26.0).clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+        {
+            game.banner_path = Some(path.clone());
+            game.hero_path = Some(path.clone());
+            if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
+                g_mut.banner_path = Some(path.clone());
+                g_mut.hero_path = Some(path);
+            }
+            app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
+        }
+        if has_art && widgets::secondary_button(ui, None, "Reset", Some(60.0), 26.0).clicked() {
             game.cover_path = None;
+            game.banner_path = None;
+            game.hero_path = None;
             if let Some(g_mut) = app.games.iter_mut().find(|g| g.game_id == game.game_id) {
                 g_mut.cover_path = None;
+                g_mut.banner_path = None;
+                g_mut.hero_path = None;
             }
             app.send_cmd(BackendCommand::UpdateGameConfig(game.clone()));
         }
