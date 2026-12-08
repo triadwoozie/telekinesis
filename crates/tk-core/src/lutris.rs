@@ -673,6 +673,10 @@ pub fn convert_lutris_game(
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     })
 }
 

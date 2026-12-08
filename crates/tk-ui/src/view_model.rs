@@ -277,13 +277,15 @@ pub fn filter_and_sort_games<'a>(
         })
         .collect();
 
-    match sort_by {
-        SortBy::Alphabetical => out.sort_by_key(|a| a.title.to_lowercase()),
-        SortBy::RecentlyPlayed => out.sort_by_key(|a| std::cmp::Reverse(a.last_played_at)),
-        SortBy::InstallSize | SortBy::DateAdded => {
-            out.sort_by(|a, b| b.game_id.cmp(&a.game_id));
-        }
-    }
+    out.sort_by(|a, b| {
+        a.is_uninstalled
+            .cmp(&b.is_uninstalled)
+            .then_with(|| match sort_by {
+                SortBy::Alphabetical => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SortBy::RecentlyPlayed => b.last_played_at.cmp(&a.last_played_at),
+                SortBy::InstallSize | SortBy::DateAdded => b.game_id.cmp(&a.game_id),
+            })
+    });
     out
 }
 
@@ -338,6 +340,10 @@ mod tests {
             created_shortcut_path: None,
             staging_path: None,
             working_dir: None,
+            is_uninstalled: false,
+            source_uri: None,
+            cached_torrent_path: None,
+            selected_packs: Vec::new(),
         }
     }
 
@@ -414,5 +420,26 @@ mod tests {
         assert!(state.use_temp_staging);
         assert!(!state.filter_files_open);
         assert_eq!(state.ram_cap_mode, RamCapMode::Auto);
+    }
+
+    #[test]
+    fn uninstalled_games_always_sort_after_installed() {
+        let mut g_uninst = sample_game("g1", "Alpha Uninstalled", Fsr4Mode::Off, Some(999));
+        g_uninst.is_uninstalled = true;
+        let g_inst = sample_game("g2", "Zelda Installed", Fsr4Mode::Off, Some(10));
+        let games = vec![g_uninst, g_inst];
+
+        let sorted = filter_and_sort_games(
+            &games,
+            LibraryCategory::AllGames,
+            "",
+            SortBy::Alphabetical,
+            &LibraryFilter::default(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert_eq!(sorted.len(), 2);
+        assert_eq!(sorted[0].game_id, "g2");
+        assert_eq!(sorted[1].game_id, "g1");
     }
 }

@@ -1186,6 +1186,12 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
             .filter(|f| f.selected)
             .map(|f| f.index)
             .collect();
+        let selected_packs: Vec<String> = modal
+            .files
+            .iter()
+            .filter(|f| f.selected)
+            .map(|f| f.relative_path.clone())
+            .collect();
         #[cfg(target_os = "windows")]
         let ask_defender =
             app.settings.defender_prompt_mode == DefenderPromptMode::AskBeforeRepackInstalls;
@@ -1203,6 +1209,7 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                     auto_cleanup: modal.use_temp_staging,
                     ram_cap_mb: ram_decision.effective_mb,
                     selected_files,
+                    selected_packs,
                 });
             }
         } else {
@@ -1214,6 +1221,7 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                 auto_cleanup: modal.use_temp_staging,
                 ram_cap_mb: ram_decision.effective_mb,
                 selected_files,
+                selected_packs,
                 add_defender_exclusions: modal.add_defender_exclusions,
             });
         }

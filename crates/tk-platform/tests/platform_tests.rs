@@ -73,6 +73,10 @@ fn linux_launch_plan_assembles_gamescope_mangohud_and_fsr4_envs() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
 
     let runner = RunnerEntry {
@@ -177,6 +181,10 @@ fn linux_native_launch_plan_bypasses_proton_and_uses_mangoapp() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
 
     let plan = build_game_launch_plan(&game, None, &["--extra".to_string()]);
@@ -314,6 +322,10 @@ fn linuwux_launch_plan_injects_ld_preload_and_env_flags() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
 
     let so_path = PathBuf::from("/home/user/.local/share/telekinesis/runtimes/linuwux/LinUwUx.so");

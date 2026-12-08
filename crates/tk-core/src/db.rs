@@ -152,6 +152,10 @@ impl Database {
             ("created_shortcut_path", "TEXT"),
             ("staging_path", "TEXT"),
             ("working_dir", "TEXT"),
+            ("is_uninstalled", "INTEGER NOT NULL DEFAULT 0"),
+            ("source_uri", "TEXT"),
+            ("cached_torrent_path", "TEXT"),
+            ("selected_packs_json", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
             self.ensure_column("games", col, decl)?;
         }
@@ -313,6 +317,7 @@ impl Database {
     pub fn upsert_game(&self, game: &GameEntry) -> Result<(), CoreError> {
         let env_json = serde_json::to_string(&game.env_vars)?;
         let linuwux_json = serde_json::to_string(&game.linuwux_config)?;
+        let selected_packs_json = serde_json::to_string(&game.selected_packs)?;
         self.conn.execute(
             r#"
             INSERT INTO games (
@@ -323,10 +328,11 @@ impl Database {
                 platform, launch_args, env_vars_json, gamemode, ld_preload, ld_library_path,
                 lutris_slug, linuwux_config_json,
                 install_origin, created_prefix_path, created_shortcut_path, staging_path,
-                working_dir
+                working_dir, is_uninstalled, source_uri, cached_torrent_path, selected_packs_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
+                ?33, ?34, ?35, ?36
             )
             ON CONFLICT(game_id) DO UPDATE SET
                 title = excluded.title,
@@ -359,7 +365,11 @@ impl Database {
                 created_prefix_path = excluded.created_prefix_path,
                 created_shortcut_path = excluded.created_shortcut_path,
                 staging_path = excluded.staging_path,
-                working_dir = excluded.working_dir
+                working_dir = excluded.working_dir,
+                is_uninstalled = excluded.is_uninstalled,
+                source_uri = excluded.source_uri,
+                cached_torrent_path = excluded.cached_torrent_path,
+                selected_packs_json = excluded.selected_packs_json
             "#,
             params![
                 game.game_id,
@@ -406,6 +416,12 @@ impl Database {
                 game.working_dir
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string()),
+                i64::from(game.is_uninstalled),
+                game.source_uri,
+                game.cached_torrent_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                selected_packs_json,
             ],
         )?;
         let effective_working_dir = game
@@ -465,6 +481,14 @@ impl Database {
             let created_sc: Option<String> = row.get("created_shortcut_path")?;
             let staging_p: Option<String> = row.get("staging_path")?;
             let working_d: Option<String> = row.get("working_dir")?;
+            let is_uninstalled: i64 = row.get("is_uninstalled").unwrap_or(0);
+            let source_uri: Option<String> = row.get("source_uri")?;
+            let cached_torrent_p: Option<String> = row.get("cached_torrent_path")?;
+            let selected_packs_json: String = row
+                .get::<_, String>("selected_packs_json")
+                .unwrap_or_else(|_| "[]".to_string());
+            let selected_packs: Vec<String> =
+                serde_json::from_str(&selected_packs_json).unwrap_or_default();
             Ok(GameEntry {
                 game_id: row.get("game_id")?,
                 title: row.get("title")?,
@@ -499,6 +523,10 @@ impl Database {
                 created_shortcut_path: created_sc.map(PathBuf::from),
                 staging_path: staging_p.map(PathBuf::from),
                 working_dir: working_d.map(PathBuf::from),
+                is_uninstalled: is_uninstalled != 0,
+                source_uri,
+                cached_torrent_path: cached_torrent_p.map(PathBuf::from),
+                selected_packs,
             })
         })?;
         let mut out = Vec::new();
@@ -512,6 +540,18 @@ impl Database {
         self.conn.execute(
             "DELETE FROM install_jobs WHERE job_id = ?1",
             params![job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_game_uninstalled(
+        &self,
+        game_id: &str,
+        is_uninstalled: bool,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE games SET is_uninstalled = ?2 WHERE game_id = ?1",
+            params![game_id, i64::from(is_uninstalled)],
         )?;
         Ok(())
     }

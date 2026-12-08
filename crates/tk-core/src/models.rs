@@ -346,6 +346,14 @@ pub struct GameEntry {
     pub staging_path: Option<PathBuf>,
     #[serde(default)]
     pub working_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub is_uninstalled: bool,
+    #[serde(default)]
+    pub source_uri: Option<String>,
+    #[serde(default)]
+    pub cached_torrent_path: Option<PathBuf>,
+    #[serde(default)]
+    pub selected_packs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -169,6 +169,10 @@ async fn e2e_repack_pipeline_test_torrent() {
         created_shortcut_path: None,
         staging_path: Some(staging_dir.clone()),
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
 
     let db = Database::open(&db_path).expect("open sandbox db");

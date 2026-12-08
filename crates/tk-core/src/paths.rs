@@ -8,6 +8,7 @@ pub struct AppPaths {
     pub cache_dir: PathBuf,
     pub db_path: PathBuf,
     pub staging_dir: PathBuf,
+    pub torrents_dir: PathBuf,
     pub updates_dir: PathBuf,
     pub art_dir: PathBuf,
     pub prefixes_dir: PathBuf,
@@ -43,6 +44,7 @@ impl AppPaths {
         Self {
             db_path: data_dir.join("telekinesis.db"),
             staging_dir: cache_dir.join("staging"),
+            torrents_dir: cache_dir.join("torrents"),
             updates_dir,
             art_dir: cache_dir.join("art"),
             prefixes_dir: data_dir.join("prefixes"),
@@ -60,6 +62,7 @@ impl AppPaths {
             &self.data_dir,
             &self.cache_dir,
             &self.staging_dir,
+            &self.torrents_dir,
             &self.art_dir,
             &self.prefixes_dir,
             &self.base_template_dir,
@@ -79,6 +82,56 @@ impl AppPaths {
             self.builds_dir.as_path(),
         ]
     }
+
+    pub fn managed_cleanup_roots_with_games(&self, games_root: &Path) -> Vec<PathBuf> {
+        vec![
+            self.staging_dir.clone(),
+            self.prefixes_dir.clone(),
+            self.builds_dir.clone(),
+            games_titles_root(games_root),
+            games_prefixes_root(games_root),
+        ]
+    }
+}
+
+/// Sanitizes a game title into a safe single directory name for `Games/Titles/<Title>`
+/// and `Games/Prefixes/<Title>`.
+pub fn sanitize_game_dir_name(title: &str) -> String {
+    let cleaned: String = title
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => ' ',
+            _ => c,
+        })
+        .collect();
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "Game".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Returns `<games_root>/Titles`.
+pub fn games_titles_root(games_root: &Path) -> PathBuf {
+    games_root.join("Titles")
+}
+
+/// Returns `<games_root>/Prefixes`.
+pub fn games_prefixes_root(games_root: &Path) -> PathBuf {
+    games_root.join("Prefixes")
+}
+
+/// Returns `<games_root>/Titles/<Sanitized Title>`.
+pub fn game_title_install_dir(games_root: &Path, title: &str) -> PathBuf {
+    games_titles_root(games_root).join(sanitize_game_dir_name(title))
+}
+
+/// Returns `<games_root>/Prefixes/<Sanitized Title>`.
+pub fn game_title_prefix_dir(games_root: &Path, title: &str) -> PathBuf {
+    games_prefixes_root(games_root).join(sanitize_game_dir_name(title))
 }
 
 /// Validates a relative path from an untrusted `.torrent` or archive entry.

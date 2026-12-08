@@ -108,10 +108,13 @@ pub fn render_cover_card(
             [cover_rect.width(), cover_rect.height()],
             zoom,
         );
-        egui::Image::new((tex.id(), cover_rect.size()))
+        let mut img = egui::Image::new((tex.id(), cover_rect.size()))
             .uv(uv)
-            .corner_radius(radius)
-            .paint_at(ui, cover_rect);
+            .corner_radius(radius);
+        if game.is_uninstalled {
+            img = img.tint(Color32::from_rgba_unmultiplied(150, 150, 158, 120));
+        }
+        img.paint_at(ui, cover_rect);
     } else {
         let p = ui.painter();
         let wrap_w = (metrics.cover_w - 20.0).max(40.0);
@@ -160,6 +163,27 @@ pub fn render_cover_card(
         Stroke::new(1.5_f32, border_col),
         StrokeKind::Inside,
     );
+
+    if game.is_uninstalled {
+        let pill_rect = Rect::from_min_size(
+            pos2(cover_rect.min.x + 8.0, cover_rect.min.y + 8.0),
+            vec2(76.0, 20.0),
+        );
+        ui.painter().rect(
+            pill_rect,
+            theme::RADIUS_PILL,
+            Color32::from_rgb(0x16, 0x16, 0x18),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            pill_rect.center(),
+            Align2::CENTER_CENTER,
+            "Uninstalled",
+            FontId::proportional(11.0),
+            Color32::from_rgb(0x7e, 0x80, 0x8a),
+        );
+    }
 
     let scrim_t = if is_running { 1.0 } else { hover_t };
     let is_fav = app.favorites.contains(&game.game_id);
@@ -277,17 +301,28 @@ pub fn render_cover_card(
                 theme::RADIUS_CONTROL,
                 Color32::from_rgba_unmultiplied(play_bg.r(), play_bg.g(), play_bg.b(), alpha),
             );
+            let action_label = if game.is_uninstalled {
+                "Install"
+            } else {
+                "Play"
+            };
             ui.painter().text(
                 play_rect.center(),
                 Align2::CENTER_CENTER,
-                "Play",
+                action_label,
                 FontId::proportional(11.5),
                 Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, alpha),
             );
             if play_resp.clicked() {
-                app.send_cmd(BackendCommand::LaunchGame {
-                    game_id: game.game_id.clone(),
-                });
+                if game.is_uninstalled {
+                    app.send_cmd(BackendCommand::ReinstallGame {
+                        game_id: game.game_id.clone(),
+                    });
+                } else {
+                    app.send_cmd(BackendCommand::LaunchGame {
+                        game_id: game.game_id.clone(),
+                    });
+                }
             }
         }
 
@@ -343,6 +378,13 @@ pub fn render_cover_card(
         if is_running {
             if ui.button("Stop").clicked() {
                 app.send_cmd(BackendCommand::StopGame {
+                    game_id: game.game_id.clone(),
+                });
+                ui.close();
+            }
+        } else if game.is_uninstalled {
+            if ui.button("Install").clicked() {
+                app.send_cmd(BackendCommand::ReinstallGame {
                     game_id: game.game_id.clone(),
                 });
                 ui.close();

@@ -53,11 +53,16 @@ pub fn validate_safe_delete_path<P: AsRef<Path>>(
         }
     }
 
-    // Must be a strict child (at least 1 component deeper) of one of the managed roots
+    // Must be a strict child (at least 1 component deeper) of one of the managed roots,
+    // and never a protected `<games_root>/Titles` or `<games_root>/Prefixes` container itself.
     let is_strict_child = managed_roots.iter().any(|root| {
         let root_canon = canonicalize_or_raw(root.as_ref());
         let root_norm = normalize_for_cmp(&root_canon);
-        if norm == root_norm {
+        let root_trimmed = root_norm.trim_end_matches('/');
+        if norm == root_norm
+            || norm == format!("{root_trimmed}/titles")
+            || norm == format!("{root_trimmed}/prefixes")
+        {
             return false;
         }
         resolved.starts_with(&root_canon)
@@ -116,6 +121,31 @@ pub fn remove_game_entry_only(
     let _ = safe_delete_managed_dir(&snap_dir, &[snapshots_dir]);
 
     db.delete_game(game_id)?;
+    Ok(())
+}
+
+/// Uninstalls game files from `install_dir` (and optional `staging_path`) while
+/// preserving `prefix_path` (saves), cached `.torrent`, artwork, snapshots, and
+/// SQLite metadata (`is_uninstalled = true`) for single-click reinstall.
+pub fn uninstall_game_keep_metadata(
+    db: &crate::Database,
+    game_id: &str,
+    managed_roots: &[PathBuf],
+) -> Result<(), CoreError> {
+    let game = db.list_games()?.into_iter().find(|g| g.game_id == game_id);
+
+    if let Some(ref entry) = game {
+        if entry.install_dir.exists() {
+            safe_delete_managed_dir(&entry.install_dir, managed_roots)?;
+        }
+        if let Some(ref st) = entry.staging_path
+            && st.exists()
+        {
+            let _ = safe_delete_managed_dir(st, managed_roots);
+        }
+        db.set_game_uninstalled(game_id, true)?;
+    }
+
     Ok(())
 }
 

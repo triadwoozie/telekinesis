@@ -13,6 +13,19 @@ mod widgets;
 use app::TelekinesisApp;
 use std::path::PathBuf;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../appicon.png");
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?;
+    let resized = img.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    let rgba = resized.to_rgba8();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width: 128,
+        height: 128,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--elevated-defender") {
@@ -31,13 +44,18 @@ fn main() -> eframe::Result<()> {
         .position(|a| a == "--tab")
         .and_then(|idx| std::env::args().nth(idx + 1));
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1060.0, 700.0])
+        .with_min_inner_size([880.0, 580.0])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_title("Telekinesis");
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1060.0, 700.0])
-            .with_min_inner_size([880.0, 580.0])
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_title("Telekinesis"),
+        viewport,
         centered: true,
         ..Default::default()
     };

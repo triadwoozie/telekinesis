@@ -97,6 +97,8 @@ pub enum BackendCommand {
         auto_cleanup: bool,
         ram_cap_mb: Option<u32>,
         selected_files: Vec<usize>,
+        #[allow(dead_code)]
+        selected_packs: Vec<String>,
         add_defender_exclusions: bool,
     },
     ScanExistingGameFolder {
@@ -176,6 +178,12 @@ pub enum BackendCommand {
     QuickDeleteGame {
         game_id: String,
         delete_disk_files: bool,
+    },
+    UninstallGameKeepMetadata {
+        game_id: String,
+    },
+    ReinstallGame {
+        game_id: String,
     },
     #[cfg(target_os = "windows")]
     DiscoverWindowsGames,
@@ -674,6 +682,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             auto_cleanup,
                             ram_cap_mb,
                             selected_files,
+                            selected_packs,
                             add_defender_exclusions,
                         } => {
                             if add_defender_exclusions {
@@ -742,6 +751,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     cancel_flag,
                                     at,
                                     ap,
+                                    None,
+                                    selected_packs,
                                 )
                                 .await;
                             });
@@ -877,6 +888,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             created_shortcut_path: None,
                                             staging_path: None,
                                             working_dir: None,
+                                            is_uninstalled: false,
+                                            source_uri: None,
+                                            cached_torrent_path: None,
+                                            selected_packs: Vec::new(),
                                         };
                                         let _ = g.upsert_game(&game);
                                         let _ = tx
@@ -959,7 +974,17 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .into_iter()
                                 .find(|j| j.job_id == job_id);
                             if let Some(job) = job_opt {
-                                let roots = paths.managed_cleanup_roots();
+                                let settings = {
+        let g = db.lock().await;
+        g.load_settings(Settings::with_defaults(
+            paths.default_games_dir.clone(),
+            paths.staging_dir.clone(),
+        ))
+        .unwrap_or_else(|_| {
+            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+        })
+    };
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
                                 if job.created_install_dir {
                                     let _ = safe_delete_managed_dir(&job.install_dir, &roots);
                                 }
@@ -1009,7 +1034,17 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 let games = g.list_games().unwrap_or_default();
                                 (active, games)
                             };
-                            let roots = paths.managed_cleanup_roots();
+                            let settings = {
+        let g = db.lock().await;
+        g.load_settings(Settings::with_defaults(
+            paths.default_games_dir.clone(),
+            paths.staging_dir.clone(),
+        ))
+        .unwrap_or_else(|_| {
+            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+        })
+    };
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
                             let mut freed = 0u64;
                             if let Ok(entries) = std::fs::read_dir(&paths.staging_dir) {
                                 for entry in entries.flatten() {
@@ -1047,6 +1082,48 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     &p,
                                     &tx,
                                     &ctx_c,
+                                )
+                                .await;
+                            });
+                        }
+                        BackendCommand::UninstallGameKeepMetadata { game_id } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let p = paths.clone();
+                            tokio::spawn(async move {
+                                uninstall_game_keep_metadata_task(
+                                    &game_id,
+                                    &db_c,
+                                    &p,
+                                    &tx,
+                                    &ctx_c,
+                                )
+                                .await;
+                            });
+                        }
+                        BackendCommand::ReinstallGame { game_id } => {
+                            let db_c = Arc::clone(&db);
+                            let tx = event_tx.clone();
+                            let ctx_c = ctx.clone();
+                            let te = torrent_engine.clone();
+                            let client = http_client.clone();
+                            let p = paths.clone();
+                            let jf = Arc::clone(&job_flags);
+                            let at = Arc::clone(&active_torrents);
+                            let ap = Arc::clone(&active_child_pids);
+                            tokio::spawn(async move {
+                                reinstall_game_task(
+                                    &game_id,
+                                    db_c,
+                                    tx,
+                                    ctx_c,
+                                    te,
+                                    client,
+                                    p,
+                                    jf,
+                                    at,
+                                    ap,
                                 )
                                 .await;
                             });
@@ -1116,6 +1193,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             created_shortcut_path: item.shortcut_path,
                                             staging_path: None,
                                             working_dir: None,
+                                            is_uninstalled: false,
+                                            source_uri: None,
+                                            cached_torrent_path: None,
+                                            selected_packs: Vec::new(),
                                         };
                                         if g.upsert_game(&entry).is_ok() {
                                             imported.push(entry);
@@ -1348,6 +1429,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     created_shortcut_path: None,
                                     staging_path: None,
                                     working_dir,
+                                    is_uninstalled: false,
+                                    source_uri: None,
+                                    cached_torrent_path: None,
+                                    selected_packs: Vec::new(),
                                 };
                                 let g = db_c.lock().await;
                                 if let Err(e) = g.upsert_game(&game) {
@@ -1541,6 +1626,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     created_shortcut_path: None,
                                     staging_path: None,
                                     working_dir,
+                                    is_uninstalled: false,
+                                    source_uri: None,
+                                    cached_torrent_path: None,
+                                    selected_packs: Vec::new(),
                                 };
                                 if let Err(e) = g.upsert_game(&game) {
                                     let _ = tx
@@ -2692,12 +2781,23 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     .collect();
                                 (games, active)
                             };
-                            let roots = paths.managed_cleanup_roots();
+                            let settings = {
+        let g = db.lock().await;
+        g.load_settings(Settings::with_defaults(
+            paths.default_games_dir.clone(),
+            paths.staging_dir.clone(),
+        ))
+        .unwrap_or_else(|_| {
+            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+        })
+    };
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+    let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
                             if let Ok(entries) = std::fs::read_dir(&paths.staging_dir) {
                                 for entry in entries.flatten() {
                                     let p = entry.path();
                                     if p.is_dir() && !active_staging.contains(&p) {
-                                        let _ = scoped_remove_dir_all(&p, &roots);
+                                        let _ = scoped_remove_dir_all(&p, &root_refs);
                                     }
                                 }
                             }
@@ -2709,8 +2809,19 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             ctx.request_repaint();
                         }
                         BackendCommand::RemoveStoragePath { path } => {
-                            let roots = paths.managed_cleanup_roots();
-                            let _ = scoped_remove_dir_all(&path, &roots);
+                            let settings = {
+        let g = db.lock().await;
+        g.load_settings(Settings::with_defaults(
+            paths.default_games_dir.clone(),
+            paths.staging_dir.clone(),
+        ))
+        .unwrap_or_else(|_| {
+            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+        })
+    };
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+    let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
+                            let _ = scoped_remove_dir_all(&path, &root_refs);
                             let games = {
                                 let g = db.lock().await;
                                 g.list_games().unwrap_or_default()
@@ -2825,6 +2936,8 @@ async fn run_install_pipeline(
     cancel_flag: Arc<std::sync::atomic::AtomicBool>,
     active_torrents: Arc<Mutex<HashMap<String, usize>>>,
     active_child_pids: Arc<Mutex<HashMap<String, u32>>>,
+    existing_game: Option<GameEntry>,
+    selected_packs: Vec<String>,
 ) {
     let update_job = |job: &InstallJob,
                       db: &Arc<Mutex<Database>>,
@@ -2860,22 +2973,53 @@ async fn run_install_pipeline(
         })
     };
 
-    let game_id = format!("game-{}", unix_now());
+    let game_id = existing_game
+        .as_ref()
+        .map(|g| g.game_id.clone())
+        .unwrap_or_else(|| format!("game-{}", unix_now()));
+    let cached_torrent_path = existing_game
+        .as_ref()
+        .and_then(|g| g.cached_torrent_path.clone())
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let src = std::path::Path::new(&job.source_uri);
+            if !job.source_uri.starts_with("magnet:") && src.is_file() {
+                let dst = paths.torrents_dir.join(format!("{game_id}.torrent"));
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if std::fs::copy(src, &dst).is_ok() {
+                    return Some(dst);
+                }
+            }
+            None
+        });
     let _ = std::fs::create_dir_all(&job.install_dir);
 
     // Overlapped prep during download: CoW prefix cloning (Linux) + Steam 600x900 art lookup
     let prep_prefix_fut = {
         let base = paths.base_template_dir.clone();
-        let pfx = paths.prefixes_dir.join(&game_id);
+        let pfx = existing_game
+            .as_ref()
+            .map(|g| g.prefix_path.clone())
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                tk_core::paths::game_title_prefix_dir(&settings.default_install_dir, &job.title)
+            });
         async move {
             #[cfg(target_os = "linux")]
             {
-                let pfx_c = pfx.clone();
-                let res = tokio::task::spawn_blocking(move || prepare_prefix(&base, &pfx_c)).await;
-                match res {
-                    Ok(Ok(_)) => Ok(pfx),
-                    Ok(Err(e)) => Err(e.to_string()),
-                    Err(e) => Err(e.to_string()),
+                if pfx.join("pfx").exists() {
+                    Ok(pfx)
+                } else {
+                    let pfx_c = pfx.clone();
+                    let res =
+                        tokio::task::spawn_blocking(move || prepare_prefix(&base, &pfx_c)).await;
+                    match res {
+                        Ok(Ok(_)) => Ok(pfx),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
             }
             #[cfg(not(target_os = "linux"))]
@@ -3205,8 +3349,19 @@ async fn run_install_pipeline(
 
     let seed_allowed = job.seed_override.unwrap_or(settings.seed_after_install);
     if job.auto_cleanup && !seed_allowed {
-        let roots = paths.managed_cleanup_roots();
-        let _ = scoped_remove_dir_all(&job.staging_dir, &roots);
+        let settings = {
+            let g = db.lock().await;
+            g.load_settings(Settings::with_defaults(
+                paths.default_games_dir.clone(),
+                paths.staging_dir.clone(),
+            ))
+            .unwrap_or_else(|_| {
+                Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+            })
+        };
+        let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+        let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
+        let _ = scoped_remove_dir_all(&job.staging_dir, &root_refs);
     }
 
     job.stage = InstallStage::InstallingDependencies;
@@ -3342,52 +3497,124 @@ async fn run_install_pipeline(
     #[cfg(not(target_os = "linux"))]
     let linuwux_config = LinuwuxConfig::default();
 
-    let game = GameEntry {
-        game_id,
-        title: final_title,
-        exe_path,
-        install_dir: job.install_dir.clone(),
-        prefix_path: prefix_dir.clone(),
-        steam_app_id,
-        cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
-        hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
-        runner_id: cachy_runner_id,
-        fsr4_mode: if cfg!(target_os = "linux") {
-            Fsr4Mode::Rdna4
-        } else {
-            Fsr4Mode::Off
-        },
-        fsr4_indicator: false,
-        mlfg_upgrade: false,
-        gamescope_enabled: false,
-        gamescope_args: "-f -W 1920 -H 1080".to_string(),
-        mangohud_enabled: false,
-        mangohud_config: "fps,gpu_temp,cpu_temp,ram".to_string(),
-        playtime_seconds: 0,
-        last_played_at: None,
-        file_version: pe_meta.and_then(|m| m.file_version),
-        is_running: false,
-        platform: GamePlatform::WindowsProton,
-        launch_args: String::new(),
-        env_vars: Vec::new(),
-        gamemode_enabled: false,
-        ld_preload: None,
-        ld_library_path: None,
-        lutris_slug: None,
-        linuwux_config,
-        install_origin: InstallOrigin::Managed,
-        created_prefix_path: if prefix_dir.as_os_str().is_empty() {
-            None
-        } else {
-            Some(prefix_dir.clone())
-        },
-        created_shortcut_path: None,
-        staging_path: if seed_allowed {
-            Some(job.staging_dir.clone())
-        } else {
-            None
-        },
-        working_dir,
+    let game = if let Some(prev) = existing_game {
+        GameEntry {
+            game_id,
+            title: final_title,
+            exe_path,
+            install_dir: job.install_dir.clone(),
+            prefix_path: if prefix_dir.as_os_str().is_empty() {
+                prev.prefix_path
+            } else {
+                prefix_dir.clone()
+            },
+            steam_app_id: prev.steam_app_id.or(steam_app_id),
+            cover_path: prev
+                .cover_path
+                .or_else(|| steam_art.as_ref().map(|a| a.cover_path.clone())),
+            hero_path: prev
+                .hero_path
+                .or_else(|| steam_art.as_ref().map(|a| a.hero_path.clone())),
+            runner_id: if prev.runner_id.is_empty() {
+                cachy_runner_id
+            } else {
+                prev.runner_id
+            },
+            fsr4_mode: prev.fsr4_mode,
+            fsr4_indicator: prev.fsr4_indicator,
+            mlfg_upgrade: prev.mlfg_upgrade,
+            gamescope_enabled: prev.gamescope_enabled,
+            gamescope_args: prev.gamescope_args,
+            mangohud_enabled: prev.mangohud_enabled,
+            mangohud_config: prev.mangohud_config,
+            playtime_seconds: prev.playtime_seconds,
+            last_played_at: prev.last_played_at,
+            file_version: pe_meta.and_then(|m| m.file_version).or(prev.file_version),
+            is_running: false,
+            platform: prev.platform,
+            launch_args: prev.launch_args,
+            env_vars: prev.env_vars,
+            gamemode_enabled: prev.gamemode_enabled,
+            ld_preload: prev.ld_preload,
+            ld_library_path: prev.ld_library_path,
+            lutris_slug: prev.lutris_slug,
+            linuwux_config: prev.linuwux_config,
+            install_origin: prev.install_origin,
+            created_prefix_path: prev.created_prefix_path.or_else(|| {
+                if prefix_dir.as_os_str().is_empty() {
+                    None
+                } else {
+                    Some(prefix_dir.clone())
+                }
+            }),
+            created_shortcut_path: prev.created_shortcut_path,
+            staging_path: if seed_allowed {
+                Some(job.staging_dir.clone())
+            } else {
+                None
+            },
+            working_dir,
+            is_uninstalled: false,
+            source_uri: prev.source_uri.or_else(|| Some(job.source_uri.clone())),
+            cached_torrent_path: cached_torrent_path.or(prev.cached_torrent_path),
+            selected_packs: if selected_packs.is_empty() {
+                prev.selected_packs
+            } else {
+                selected_packs
+            },
+        }
+    } else {
+        GameEntry {
+            game_id,
+            title: final_title,
+            exe_path,
+            install_dir: job.install_dir.clone(),
+            prefix_path: prefix_dir.clone(),
+            steam_app_id,
+            cover_path: steam_art.as_ref().map(|a| a.cover_path.clone()),
+            hero_path: steam_art.as_ref().map(|a| a.hero_path.clone()),
+            runner_id: cachy_runner_id,
+            fsr4_mode: if cfg!(target_os = "linux") {
+                Fsr4Mode::Rdna4
+            } else {
+                Fsr4Mode::Off
+            },
+            fsr4_indicator: false,
+            mlfg_upgrade: false,
+            gamescope_enabled: false,
+            gamescope_args: "-f -W 1920 -H 1080".to_string(),
+            mangohud_enabled: false,
+            mangohud_config: "fps,gpu_temp,cpu_temp,ram".to_string(),
+            playtime_seconds: 0,
+            last_played_at: None,
+            file_version: pe_meta.and_then(|m| m.file_version),
+            is_running: false,
+            platform: GamePlatform::WindowsProton,
+            launch_args: String::new(),
+            env_vars: Vec::new(),
+            gamemode_enabled: false,
+            ld_preload: None,
+            ld_library_path: None,
+            lutris_slug: None,
+            linuwux_config,
+            install_origin: InstallOrigin::Managed,
+            created_prefix_path: if prefix_dir.as_os_str().is_empty() {
+                None
+            } else {
+                Some(prefix_dir.clone())
+            },
+            created_shortcut_path: None,
+            staging_path: if seed_allowed {
+                Some(job.staging_dir.clone())
+            } else {
+                None
+            },
+            working_dir,
+            is_uninstalled: false,
+            source_uri: Some(job.source_uri.clone()),
+            cached_torrent_path,
+            selected_packs,
+        }
     };
 
     {
@@ -3451,7 +3678,17 @@ async fn quick_delete_game(
         }
     }
 
-    let roots = paths.managed_cleanup_roots();
+    let settings = {
+        let g = db.lock().await;
+        g.load_settings(Settings::with_defaults(
+            paths.default_games_dir.clone(),
+            paths.staging_dir.clone(),
+        ))
+        .unwrap_or_else(|_| {
+            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+        })
+    };
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
 
     // 2. Delete install_dir for Managed or explicitly requested Imported games
     if game.install_origin == InstallOrigin::Managed || delete_disk_files {
@@ -3468,6 +3705,12 @@ async fn quick_delete_game(
         && sc.exists()
     {
         let _ = std::fs::remove_file(sc);
+    }
+
+    if let Some(ref tor) = game.cached_torrent_path
+        && tor.exists()
+    {
+        let _ = std::fs::remove_file(tor);
     }
 
     // 4. Delete Telekinesis-owned prefix on Linux
@@ -3494,6 +3737,218 @@ async fn quick_delete_game(
         .send(UiEvent::Toast(format!("Removed {}", game.title)))
         .await;
     ctx.request_repaint();
+}
+
+async fn uninstall_game_keep_metadata_task(
+    game_id: &str,
+    db: &Arc<Mutex<Database>>,
+    paths: &AppPaths,
+    tx: &mpsc::Sender<UiEvent>,
+    ctx: &egui::Context,
+) {
+    let (game_opt, settings) = {
+        let g = db.lock().await;
+        let game = g
+            .list_games()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|x| x.game_id == game_id);
+        let settings = g
+            .load_settings(Settings::with_defaults(
+                paths.default_games_dir.clone(),
+                paths.staging_dir.clone(),
+            ))
+            .unwrap_or_else(|_| {
+                Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+            });
+        (game, settings)
+    };
+    let Some(game) = game_opt else {
+        return;
+    };
+
+    if let Ok(mut sys) = System::new() {
+        sys.refresh_all();
+        for (pid, proc_) in sys.processes() {
+            if let Some(exe) = proc_.exe()
+                && (exe == game.exe_path || exe.starts_with(&game.install_dir))
+            {
+                kill_process_tree(pid.as_u32());
+            }
+        }
+    }
+
+    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+    let g = db.lock().await;
+    match tk_core::cleanup::uninstall_game_keep_metadata(&g, &game.game_id, &roots) {
+        Ok(()) => {
+            let _ = tx
+                .send(UiEvent::GamesUpdated(g.list_games().unwrap_or_default()))
+                .await;
+            let _ = tx
+                .send(UiEvent::Toast(format!(
+                    "Uninstalled {} (saves & metadata kept)",
+                    game.title
+                )))
+                .await;
+        }
+        Err(e) => {
+            let _ = tx
+                .send(UiEvent::Toast(format!(
+                    "Uninstall failed for {}: {e}",
+                    game.title
+                )))
+                .await;
+        }
+    }
+    ctx.request_repaint();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reinstall_game_task(
+    game_id: &str,
+    db: Arc<Mutex<Database>>,
+    tx: mpsc::Sender<UiEvent>,
+    ctx: egui::Context,
+    torrent_engine: Option<Arc<TorrentEngine>>,
+    http_client: reqwest::Client,
+    paths: AppPaths,
+    job_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    active_torrents: Arc<Mutex<HashMap<String, usize>>>,
+    active_child_pids: Arc<Mutex<HashMap<String, u32>>>,
+) {
+    let (game_opt, settings) = {
+        let g = db.lock().await;
+        let game = g
+            .list_games()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|x| x.game_id == game_id);
+        let settings = g
+            .load_settings(Settings::with_defaults(
+                paths.default_games_dir.clone(),
+                paths.staging_dir.clone(),
+            ))
+            .unwrap_or_else(|_| {
+                Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
+            });
+        (game, settings)
+    };
+    let Some(game) = game_opt else {
+        return;
+    };
+
+    let source_uri = game
+        .cached_torrent_path
+        .as_ref()
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+        .or_else(|| game.source_uri.clone());
+
+    let Some(source_uri) = source_uri else {
+        let _ = tx
+            .send(UiEvent::Toast(format!(
+                "No saved repack source found for {}",
+                game.title
+            )))
+            .await;
+        ctx.request_repaint();
+        return;
+    };
+
+    let mut selected_files = Vec::new();
+    let mut info_hash = format!("reinstall-{}", unix_now());
+    if let Some(ref engine) = torrent_engine
+        && let Ok(resolved) = engine
+            .resolve_metadata(&source_uri, &settings.preferred_languages)
+            .await
+    {
+        info_hash = resolved.info_hash;
+        if !game.selected_packs.is_empty() {
+            selected_files = resolved
+                .files
+                .iter()
+                .filter(|f| game.selected_packs.contains(&f.relative_path))
+                .map(|f| f.index)
+                .collect();
+        }
+        if selected_files.is_empty() {
+            selected_files = resolved
+                .files
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| f.index)
+                .collect();
+        }
+    }
+
+    let now = unix_now();
+    let job_id = format!("job-{now}");
+    let staging_dir = settings.default_staging_dir.join(&info_hash);
+    let ram_decision = evaluate_system_ram_cap(tk_core::RamCapMode::Auto);
+    let job = InstallJob {
+        job_id: job_id.clone(),
+        title: game.title.clone(),
+        source_uri,
+        staging_dir,
+        install_dir: game.install_dir.clone(),
+        auto_cleanup: true,
+        ram_cap_mb: ram_decision.effective_mb,
+        stage: InstallStage::Pending,
+        progress: 0.0,
+        status_text: format!("Reinstalling {}", game.title),
+        selected_files,
+        seed_override: None,
+        error_message: None,
+        created_at: now,
+        updated_at: now,
+        created_prefix_path: if game.prefix_path.as_os_str().is_empty() {
+            None
+        } else {
+            Some(game.prefix_path.clone())
+        },
+        created_install_dir: !game.install_dir.exists(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        download_mbps: 0.0,
+        verified_archives: 0,
+        total_archives: 0,
+    };
+
+    {
+        let g = db.lock().await;
+        let _ = g.upsert_job(&job);
+        let _ = tx
+            .send(UiEvent::JobsUpdated(g.list_jobs().unwrap_or_default()))
+            .await;
+        let _ = tx
+            .send(UiEvent::Toast(format!("Reinstalling {}", game.title)))
+            .await;
+        ctx.request_repaint();
+    }
+
+    let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    job_flags
+        .lock()
+        .await
+        .insert(job_id.clone(), Arc::clone(&cancel_flag));
+    let selected_packs = game.selected_packs.clone();
+
+    run_install_pipeline(
+        job,
+        db,
+        tx,
+        ctx,
+        torrent_engine,
+        http_client,
+        paths,
+        cancel_flag,
+        active_torrents,
+        active_child_pids,
+        Some(game),
+        selected_packs,
+    )
+    .await;
 }
 
 fn unix_now() -> i64 {

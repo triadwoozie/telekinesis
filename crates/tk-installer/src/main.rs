@@ -9,6 +9,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// Embedded Telekinesis bent-spoon SVG icon (`icons/3.svg`).
 const SPOON_SVG_BYTES: &[u8] = include_bytes!("../../../icons/3.svg");
 
+/// Embedded Telekinesis application icon (`appicon.png` at project root).
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../appicon.png");
+
 /// Embedded installer payload (`payload.zip` created by CI or empty fallback).
 const PAYLOAD_ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zip"));
 
@@ -331,7 +334,7 @@ impl eframe::App for InstallerApp {
         let content_rect = Rect::from_min_max(pos2(rect.min.x, titlebar_rect.max.y), rect.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
             ui.vertical_centered(|ui| {
-                let top_space = if self.show_lang_menu { 42.0 } else { 90.0 };
+                let top_space = if self.show_lang_menu { 18.0 } else { 42.0 };
                 ui.add_space(top_space);
 
                 // Telekinesis Bent Spoon Hero Icon (48px tall, intrinsic aspect ratio)
@@ -856,30 +859,19 @@ fn configure_system_integration(target_dir: &Path, installed_exe: &Path) -> Resu
             );
             let _ = std::fs::write(&desktop_path, desktop_content);
 
-            if let Some((w, h, rgba)) = rasterize_svg_rgba(SPOON_SVG_BYTES, 256)
-                && let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-            {
-                let mut png_bytes = Vec::new();
-                if img
-                    .write_to(
-                        &mut std::io::Cursor::new(&mut png_bytes),
-                        image::ImageFormat::Png,
-                    )
-                    .is_ok()
-                {
-                    let icon_dir = home_path.join(".local/share/icons/hicolor/256x256/apps");
-                    let _ = std::fs::create_dir_all(&icon_dir);
-                    let _ = std::fs::write(
-                        icon_dir.join("io.github.triadwoozie.telekinesis.png"),
-                        &png_bytes,
-                    );
-                    let pixmaps = home_path.join(".local/share/pixmaps");
-                    let _ = std::fs::create_dir_all(&pixmaps);
-                    let _ = std::fs::write(
-                        pixmaps.join("io.github.triadwoozie.telekinesis.png"),
-                        &png_bytes,
-                    );
-                }
+            if let Some(png_bytes) = load_app_icon_png_256() {
+                let icon_dir = home_path.join(".local/share/icons/hicolor/256x256/apps");
+                let _ = std::fs::create_dir_all(&icon_dir);
+                let _ = std::fs::write(
+                    icon_dir.join("io.github.triadwoozie.telekinesis.png"),
+                    &png_bytes,
+                );
+                let pixmaps = home_path.join(".local/share/pixmaps");
+                let _ = std::fs::create_dir_all(&pixmaps);
+                let _ = std::fs::write(
+                    pixmaps.join("io.github.triadwoozie.telekinesis.png"),
+                    &png_bytes,
+                );
             }
 
             let _ = std::process::Command::new("update-desktop-database")
@@ -924,19 +916,46 @@ fn install_phosphor_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(not(target_os = "windows"))]
+fn load_app_icon_png_256() -> Option<Vec<u8>> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?;
+    let resized = img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3);
+    let mut out = Vec::new();
+    resized
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?;
+    let resized = img.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    let rgba = resized.to_rgba8();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width: 128,
+        height: 128,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let screenshot_path = std::env::args()
         .position(|a| a == "--screenshot")
         .and_then(|idx| std::env::args().nth(idx + 1))
         .map(PathBuf::from);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([500.0, 500.0])
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_title("Telekinesis Setup");
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([500.0, 500.0])
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_title("Telekinesis Setup"),
+        viewport,
         centered: true,
         ..Default::default()
     };

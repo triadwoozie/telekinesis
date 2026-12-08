@@ -206,6 +206,10 @@ fn sqlite_persistence_round_trips() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -833,6 +837,10 @@ Achieved=0
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
     db.upsert_game(&game).unwrap();
     let total = db
@@ -1244,6 +1252,10 @@ fn remove_game_entry_only_preserves_install_dir_and_clears_db_and_art() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: Some(install_dir.clone()),
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
     db.upsert_game(&game).unwrap();
     assert_eq!(db.list_games().unwrap().len(), 1);
@@ -1354,6 +1366,10 @@ fn steam_emulator_achievement_scanning_across_goldberg_codex_rune_works() {
         created_shortcut_path: None,
         staging_path: None,
         working_dir: None,
+        is_uninstalled: false,
+        source_uri: None,
+        cached_torrent_path: None,
+        selected_packs: Vec::new(),
     };
 
     let found = scan_game_achievements(&game);
@@ -1369,4 +1385,120 @@ fn steam_emulator_achievement_scanning_across_goldberg_codex_rune_works() {
         .expect("RUNE achievement should be scanned and enriched");
     assert_eq!(rune.display_name, "Night City Legend");
     assert_eq!(rune.description.as_deref(), Some("Reach street cred 50"));
+}
+
+#[test]
+fn games_titles_and_prefixes_layout_and_root_protection() {
+    use tk_core::cleanup::validate_safe_delete_path;
+    use tk_core::paths::{
+        game_title_install_dir, game_title_prefix_dir, games_prefixes_root, games_titles_root,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let games_root = tmp.path().join("Games");
+    let titles_root = games_titles_root(&games_root);
+    let prefixes_root = games_prefixes_root(&games_root);
+    let install_dir = game_title_install_dir(&games_root, "Slay: The Princess?");
+    let prefix_dir = game_title_prefix_dir(&games_root, "Slay: The Princess?");
+
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::create_dir_all(&prefix_dir).unwrap();
+
+    assert_eq!(install_dir, titles_root.join("Slay The Princess"));
+    assert_eq!(prefix_dir, prefixes_root.join("Slay The Princess"));
+
+    let roots = [
+        games_root.clone(),
+        titles_root.clone(),
+        prefixes_root.clone(),
+    ];
+    assert!(validate_safe_delete_path(&titles_root, &roots).is_err());
+    assert!(validate_safe_delete_path(&prefixes_root, &roots).is_err());
+    assert!(validate_safe_delete_path(&install_dir, &roots).is_ok());
+    assert!(validate_safe_delete_path(&prefix_dir, &roots).is_ok());
+}
+
+#[test]
+fn uninstall_game_keep_metadata_preserves_prefix_and_sets_flag() {
+    use tk_core::cleanup::uninstall_game_keep_metadata;
+    use tk_core::paths::{game_title_install_dir, game_title_prefix_dir};
+    use tk_core::{GamePlatform, InstallOrigin, LinuwuxConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let games_root = tmp.path().join("Games");
+    let install_dir = game_title_install_dir(&games_root, "My Repack");
+    let prefix_dir = game_title_prefix_dir(&games_root, "My Repack");
+    let save_file = prefix_dir.join("pfx/save.dat");
+    let exe_file = install_dir.join("game.exe");
+    let cached_torrent = tmp.path().join("torrents/g-uninst.torrent");
+
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::create_dir_all(save_file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(cached_torrent.parent().unwrap()).unwrap();
+    std::fs::write(&exe_file, b"mz").unwrap();
+    std::fs::write(&save_file, b"save-data").unwrap();
+    std::fs::write(&cached_torrent, b"d8:announce0:e").unwrap();
+
+    let db = Database::open(&tmp.path().join("test.db")).unwrap();
+    let game = GameEntry {
+        game_id: "g-uninst".to_string(),
+        title: "My Repack".to_string(),
+        exe_path: exe_file,
+        install_dir: install_dir.clone(),
+        prefix_path: prefix_dir,
+        steam_app_id: None,
+        cover_path: None,
+        hero_path: None,
+        runner_id: "Proton-CachyOS".to_string(),
+        fsr4_mode: Fsr4Mode::Off,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: false,
+        gamescope_args: String::new(),
+        mangohud_enabled: false,
+        mangohud_config: String::new(),
+        playtime_seconds: 3600,
+        last_played_at: Some(1700000000),
+        file_version: None,
+        is_running: false,
+        platform: GamePlatform::WindowsProton,
+        launch_args: "-windowed".to_string(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
+        linuwux_config: LinuwuxConfig::default(),
+        install_origin: InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
+        working_dir: Some(install_dir.clone()),
+        is_uninstalled: false,
+        source_uri: Some("magnet:?xt=urn:btih:deadbeef".to_string()),
+        cached_torrent_path: Some(cached_torrent.clone()),
+        selected_packs: vec!["fg-selective-english.bin".to_string()],
+    };
+    db.upsert_game(&game).unwrap();
+
+    let roots = [
+        games_root.clone(),
+        games_root.join("Titles"),
+        games_root.join("Prefixes"),
+    ];
+    uninstall_game_keep_metadata(&db, "g-uninst", &roots).unwrap();
+
+    assert!(!install_dir.exists(), "Titles/<Game> should be deleted");
+    assert!(save_file.exists(), "Prefixes/<Game> saves must be kept");
+    assert!(cached_torrent.exists(), "Cached torrent must be kept");
+
+    let list = db.list_games().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].is_uninstalled);
+    assert_eq!(list[0].playtime_seconds, 3600);
+    assert_eq!(list[0].launch_args, "-windowed");
+    assert_eq!(
+        list[0].selected_packs,
+        vec!["fg-selective-english.bin".to_string()]
+    );
 }

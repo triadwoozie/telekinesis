@@ -684,6 +684,25 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                             }
                                         });
                                     });
+                                    ui.add_space(2.0);
+                                    let titles_root = tk_core::paths::games_titles_root(
+                                        &app.settings.default_install_dir,
+                                    );
+                                    let prefixes_root = tk_core::paths::games_prefixes_root(
+                                        &app.settings.default_install_dir,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Titles -> {} · Prefixes -> {}",
+                                                titles_root.display(),
+                                                prefixes_root.display()
+                                            ))
+                                            .size(10.5)
+                                            .color(theme::TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
                                 });
 
                                 ui.vertical(|ui| {

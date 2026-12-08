@@ -37,6 +37,7 @@ pub(crate) struct DefenderConsentState {
     pub auto_cleanup: bool,
     pub ram_cap_mb: Option<u32>,
     pub selected_files: Vec<usize>,
+    pub selected_packs: Vec<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -399,8 +400,10 @@ impl TelekinesisApp {
                                 modal.error = None;
                                 modal.unverified_acknowledged = false;
                                 modal.files = resolved.files.clone();
-                                modal.install_dir =
-                                    self.settings.default_install_dir.join(&resolved.title);
+                                modal.install_dir = tk_core::paths::game_title_install_dir(
+                                    &self.settings.default_install_dir,
+                                    &resolved.title,
+                                );
                                 modal.staging_dir =
                                     self.settings.default_staging_dir.join(&resolved.info_hash);
                                 modal.resolved = Some(resolved);
@@ -1717,6 +1720,15 @@ impl TelekinesisApp {
                                         game_id: game.game_id.clone(),
                                     });
                                 }
+                            } else if game.is_uninstalled {
+                                if widgets::primary_button(ui, None, "Install", Some(82.0), 28.0)
+                                    .clicked()
+                                {
+                                    self.send_cmd(BackendCommand::ReinstallGame {
+                                        game_id: game.game_id.clone(),
+                                    });
+                                    self.nav.push(NavRoute::Downloads);
+                                }
                             } else if widgets::primary_button(
                                 ui,
                                 Some(icons::PLAY),
@@ -2519,12 +2531,12 @@ impl TelekinesisApp {
         let Some((game_id, _)) = self.quick_delete_confirm.clone() else {
             return;
         };
-        let game_title = self
-            .games
-            .iter()
-            .find(|g| g.game_id == game_id)
+        let game_opt = self.games.iter().find(|g| g.game_id == game_id).cloned();
+        let game_title = game_opt
+            .as_ref()
             .map(|g| g.title.clone())
             .unwrap_or_else(|| "this game".to_string());
+        let can_uninstall = game_opt.as_ref().is_some_and(|g| !g.is_uninstalled);
 
         let offset_y = modal_backdrop_and_offset(ctx, "remove_game_modal");
         let mut keep_open = true;
@@ -2534,7 +2546,7 @@ impl TelekinesisApp {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
-            .max_width(420.0)
+            .max_width(440.0)
             .frame(
                 Frame::new()
                     .fill(theme::CARD_BG)
@@ -2543,7 +2555,7 @@ impl TelekinesisApp {
                     .inner_margin(Margin::same(24)),
             )
             .show(ctx, |ui| {
-                ui.set_width(372.0);
+                ui.set_width(392.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("Remove {game_title}"))
@@ -2563,7 +2575,7 @@ impl TelekinesisApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Choose whether to remove only the Telekinesis library entry or also delete the game folder and prefix from disk.",
+                            "Uninstall game files while preserving saves and reinstall metadata, remove only the library entry, or delete everything from disk.",
                         )
                         .size(12.0)
                         .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
@@ -2573,7 +2585,55 @@ impl TelekinesisApp {
                 ui.add_space(16.0);
 
                 let full_w = ui.available_width();
-                // 1. Remove Entry Only (#28292e, 1px #2e3036, 34px height)
+                // 1. Uninstall (Keep Saves & Metadata) (#28292e, 1px #c99a26 border, 34px height)
+                let (uninst_rect, uninst_resp) = ui.allocate_exact_size(
+                    vec2(full_w, 34.0),
+                    if can_uninstall {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                let uninst_bg = if !can_uninstall {
+                    Color32::from_rgb(0x1f, 0x20, 0x24)
+                } else if uninst_resp.hovered() {
+                    Color32::from_rgb(0x34, 0x35, 0x3c)
+                } else {
+                    Color32::from_rgb(0x28, 0x29, 0x2e)
+                };
+                let uninst_border = if can_uninstall {
+                    theme::ACCENT_PRIMARY
+                } else {
+                    theme::BORDER
+                };
+                let uninst_fg = if can_uninstall {
+                    Color32::from_rgb(0xf0, 0xed, 0xe6)
+                } else {
+                    theme::TEXT_MUTED
+                };
+                ui.painter().rect(
+                    uninst_rect,
+                    CornerRadius::same(8),
+                    uninst_bg,
+                    Stroke::new(1.0_f32, uninst_border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    uninst_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Uninstall (Keep Saves & Metadata)",
+                    theme::body_font(),
+                    uninst_fg,
+                );
+                if can_uninstall && uninst_resp.clicked() {
+                    self.send_cmd(BackendCommand::UninstallGameKeepMetadata {
+                        game_id: game_id.clone(),
+                    });
+                    keep_open = false;
+                }
+
+                ui.add_space(8.0);
+                // 2. Remove Entry Only (#28292e, 1px #2e3036, 34px height)
                 let (entry_rect, entry_resp) =
                     ui.allocate_exact_size(vec2(full_w, 34.0), Sense::click());
                 let entry_bg = if entry_resp.hovered() {
@@ -2607,8 +2667,8 @@ impl TelekinesisApp {
                 }
 
                 ui.add_space(8.0);
-                // 2. Delete Entry & Files (#96443a destructive, 34px height)
-                if widgets::coral_destructive_button(ui, "Delete Entry & Files", full_w, 34.0)
+                // 3. Delete Everything (#96443a destructive, 34px height)
+                if widgets::coral_destructive_button(ui, "Delete Everything", full_w, 34.0)
                     .clicked()
                 {
                     self.send_cmd(BackendCommand::QuickDeleteGame {
@@ -3093,6 +3153,7 @@ impl TelekinesisApp {
                 auto_cleanup: consent.auto_cleanup,
                 ram_cap_mb: consent.ram_cap_mb,
                 selected_files: consent.selected_files,
+                selected_packs: consent.selected_packs,
                 add_defender_exclusions: allow,
             });
             self.nav.push(NavRoute::Downloads);

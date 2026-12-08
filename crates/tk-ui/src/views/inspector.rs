@@ -177,6 +177,12 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
                     game_id: game.game_id.clone(),
                 });
             }
+        } else if game.is_uninstalled {
+            if widgets::primary_button(ui, None, "Install", Some(play_w), 32.0).clicked() {
+                app.send_cmd(BackendCommand::ReinstallGame {
+                    game_id: game.game_id.clone(),
+                });
+            }
         } else if widgets::primary_button(ui, Some(icons::PLAY), "Play", Some(play_w), 32.0)
             .clicked()
         {
