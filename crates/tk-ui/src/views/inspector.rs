@@ -90,27 +90,68 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         }
     });
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add(
-            Label::new(
-                RichText::new(format!(
-                    "v{} · AppID {} · {}",
-                    game.file_version.as_deref().unwrap_or("1.0"),
-                    game.steam_app_id
-                        .map(|id| id.to_string())
-                        .unwrap_or_else(|| "Local".to_string()),
-                    tk_core::format_playtime(game.playtime_seconds)
-                ))
-                .size(theme::FONT_CAPTION)
-                .color(theme::TEXT_MUTED),
-            )
-            .truncate(),
-        );
-        if game.platform == GamePlatform::LinuxNative {
-            widgets::status_pill(ui, "Native", theme::BADGE_OK_BG, theme::BADGE_OK_FG);
-        }
-    });
+    let row_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(row_w, 22.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let meta_text = format!(
+                "v{} · AppID {} · {}",
+                game.file_version.as_deref().unwrap_or("1.0"),
+                game.steam_app_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "Local".to_string()),
+                tk_core::format_playtime(game.playtime_seconds)
+            );
+            let badge_label = if game.platform == GamePlatform::LinuxNative {
+                "Native"
+            } else if !game.runner_id.trim().is_empty() {
+                game.runner_id.as_str()
+            } else {
+                "Proton-CachyOS"
+            };
+            let badge_font = egui::FontId::proportional(11.5);
+            let badge_galley = ui.painter().layout_no_wrap(
+                badge_label.to_string(),
+                badge_font,
+                theme::BADGE_OK_FG,
+            );
+            let pill_w = badge_galley.size().x + 16.0;
+            let max_meta_w = (row_w - pill_w - 10.0).max(60.0);
+
+            ui.allocate_ui_with_layout(
+                vec2(max_meta_w, 22.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(meta_text)
+                                .size(theme::FONT_CAPTION)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+
+            let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, 20.0), Sense::hover());
+            let (bg, fg) = if game.platform == GamePlatform::LinuxNative {
+                (theme::BADGE_OK_BG, theme::BADGE_OK_FG)
+            } else {
+                (theme::CONTROL_BG, theme::TEXT_BODY)
+            };
+            ui.painter()
+                .rect_filled(pill_rect, egui::CornerRadius::same(10), bg);
+            ui.painter().text(
+                pill_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                badge_label,
+                egui::FontId::proportional(11.5),
+                fg,
+            );
+        },
+    );
     ui.add_space(10.0);
 
     let is_running = app.running_ids.contains(&game.game_id);

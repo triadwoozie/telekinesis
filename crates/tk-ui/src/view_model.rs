@@ -172,6 +172,7 @@ impl StorageCategory {
 #[derive(Debug, Clone)]
 pub struct PreFlightState {
     pub source_input: String,
+    pub local_game_input: String,
     pub resolving: bool,
     pub error: Option<String>,
     pub resolved: Option<ResolvedTorrent>,
@@ -191,6 +192,7 @@ impl PreFlightState {
         let decision = evaluate_ram_cap(settings.ram_cap_mode, total_ram_bytes, avail_ram_bytes);
         Self {
             source_input: String::new(),
+            local_game_input: String::new(),
             resolving: false,
             error: None,
             resolved: None,

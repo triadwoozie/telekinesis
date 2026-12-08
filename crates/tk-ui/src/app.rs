@@ -308,6 +308,9 @@ impl TelekinesisApp {
                     crate::views::install_modal::BrowseTarget::Source => {
                         modal.source_input = path.to_string_lossy().to_string();
                     }
+                    crate::views::install_modal::BrowseTarget::LocalGame => {
+                        modal.local_game_input = path.to_string_lossy().to_string();
+                    }
                     crate::views::install_modal::BrowseTarget::Staging => {
                         modal.staging_dir = path;
                     }
@@ -659,9 +662,27 @@ impl TelekinesisApp {
                             .rect_filled(div_rect, CornerRadius::ZERO, theme::BORDER);
                         ui.add_space(12.0);
 
-                        if widgets::primary_button(ui, Some(icons::PLUS), "Add Repack", None, 34.0)
-                            .clicked()
-                        {
+                        let (add_rect, add_resp) =
+                            ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+                        let add_bg = if add_resp.hovered() {
+                            Color32::from_rgb(0xd9, 0xaa, 0x32)
+                        } else {
+                            Color32::from_rgb(0xc9, 0x9a, 0x26)
+                        };
+                        let ap = ui.painter();
+                        ap.rect_filled(add_rect, CornerRadius::same(8), add_bg);
+                        let ac = add_rect.center();
+                        let plus_stroke =
+                            Stroke::new(1.75_f32, Color32::from_rgb(0x14, 0x14, 0x16));
+                        ap.line_segment(
+                            [pos2(ac.x - 7.0, ac.y), pos2(ac.x + 7.0, ac.y)],
+                            plus_stroke,
+                        );
+                        ap.line_segment(
+                            [pos2(ac.x, ac.y - 7.0), pos2(ac.x, ac.y + 7.0)],
+                            plus_stroke,
+                        );
+                        if add_resp.on_hover_text("Add Repack or Local Game").clicked() {
                             self.open_preflight_with(None);
                         }
 
@@ -679,12 +700,20 @@ impl TelekinesisApp {
     }
 
     fn render_right_dock(&mut self, ctx: &egui::Context, root_ui: &mut Ui) {
-        if !self.right_dock_open {
+        let drawer_t = ctx.animate_bool_with_time(
+            egui::Id::new("inspector_drawer_t"),
+            self.right_dock_open,
+            0.18,
+        );
+        if drawer_t <= 0.001 {
             return;
         }
+        let ease = 1.0 - (1.0 - drawer_t).powi(3);
+        let current_w = (340.0 * ease).round().max(1.0);
+        let slide_offset_x = (1.0 - ease) * 340.0;
 
         egui::Panel::right("tk_inspector_dock")
-            .exact_size(300.0)
+            .exact_size(current_w)
             .frame(
                 Frame::new()
                     .fill(theme::CARD_BG)
@@ -692,41 +721,54 @@ impl TelekinesisApp {
                     .stroke(Stroke::new(1.0_f32, theme::BORDER)),
             )
             .show_inside(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    if widgets::sub_tab(
-                        ui,
-                        "Inspector",
-                        self.inspector_tab == InspectorTab::Inspector,
-                    )
-                    .clicked()
-                    {
-                        self.inspector_tab = InspectorTab::Inspector;
-                    }
-                    ui.add_space(12.0);
-                    if widgets::sub_tab(
-                        ui,
-                        "Achievements",
-                        self.inspector_tab == InspectorTab::Achievements,
-                    )
-                    .clicked()
-                    {
-                        self.inspector_tab = InspectorTab::Achievements;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(ui, vec2(26.0, 26.0), false, "Close Dock", icons::X)
-                            .clicked()
+                let panel_clip = ui.clip_rect().intersect(ui.max_rect());
+                let inner_rect = ui.max_rect().translate(vec2(slide_offset_x, 0.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
+                    ui.set_clip_rect(panel_clip);
+                    ui.multiply_opacity(ease);
+                    ui.set_width(308.0);
+                    ui.horizontal(|ui| {
+                        if widgets::sub_tab(
+                            ui,
+                            "Inspector",
+                            self.inspector_tab == InspectorTab::Inspector,
+                        )
+                        .clicked()
                         {
-                            self.right_dock_open = false;
+                            self.inspector_tab = InspectorTab::Inspector;
                         }
+                        ui.add_space(12.0);
+                        if widgets::sub_tab(
+                            ui,
+                            "Achievements",
+                            self.inspector_tab == InspectorTab::Achievements,
+                        )
+                        .clicked()
+                        {
+                            self.inspector_tab = InspectorTab::Achievements;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(
+                                ui,
+                                vec2(26.0, 26.0),
+                                false,
+                                "Close Dock",
+                                icons::X,
+                            )
+                            .clicked()
+                            {
+                                self.right_dock_open = false;
+                            }
+                        });
                     });
-                });
-                ui.separator();
+                    ui.separator();
 
-                ScrollArea::vertical().show(ui, |ui| match self.inspector_tab {
-                    InspectorTab::Inspector => {
-                        crate::views::inspector::render_inspector_tab(self, ctx, ui)
-                    }
-                    InspectorTab::Achievements => self.render_achievements_tab(ui),
+                    ScrollArea::vertical().show(ui, |ui| match self.inspector_tab {
+                        InspectorTab::Inspector => {
+                            crate::views::inspector::render_inspector_tab(self, ctx, ui)
+                        }
+                        InspectorTab::Achievements => self.render_achievements_tab(ui),
+                    });
                 });
             });
     }
@@ -943,7 +985,12 @@ impl TelekinesisApp {
                         let viewport_clip = ui.clip_rect().intersect(ui.max_rect());
                         ui.set_clip_rect(viewport_clip);
                         Frame::NONE
-                            .inner_margin(Margin::symmetric(24, 20))
+                            .inner_margin(Margin {
+                                left: 14,
+                                right: 14,
+                                top: 14,
+                                bottom: 16,
+                            })
                             .show(ui, |ui| {
                                 match self.view_mode {
                                     ViewMode::Grid => {
@@ -1744,10 +1791,10 @@ impl TelekinesisApp {
                                             ui,
                                             &dl_vec,
                                             &wr_vec,
-                                            vec2(full_w, 64.0),
+                                            vec2(full_w, 86.0),
                                             theme::ACCENT_PRIMARY,
                                             theme::ACCENT_TELEMETRY,
-                                            "Download & Unpack",
+                                            "Download / Unpack",
                                             &format!(
                                                 "{:.1} / {:.1} MB/s",
                                                 dl_vec.last().copied().unwrap_or(0.0),
@@ -1759,10 +1806,10 @@ impl TelekinesisApp {
                                             ui,
                                             &ul_vec,
                                             &[],
-                                            vec2(full_w, 64.0),
+                                            vec2(full_w, 86.0),
                                             theme::STATUS_OK,
                                             theme::STATUS_OK,
-                                            "Upload (Active / Seed)",
+                                            "Upload",
                                             &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
                                         );
 

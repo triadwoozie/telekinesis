@@ -25,7 +25,7 @@ pub struct PosterGridMetrics {
 /// (`130.0..=260.0`, default `165.0`) so toggling the Inspector reflows columns without resizing cards.
 pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> PosterGridMetrics {
     let cover_w = target_tile_w.clamp(130.0, 260.0).round();
-    let gutter = 14.0;
+    let gutter = 12.0;
     let cols = ((avail_width + gutter) / (cover_w + gutter))
         .floor()
         .max(1.0) as usize;
@@ -377,7 +377,7 @@ mod tests {
         let narrow = compute_poster_grid_metrics(900.0, 165.0);
         assert_eq!(narrow.cover_w, 165.0);
         assert_eq!(narrow.cols, 5);
-        assert_eq!(narrow.gutter, 14.0);
+        assert_eq!(narrow.gutter, 12.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
         assert_eq!(narrow.total_card_h, narrow.cover_h);
 

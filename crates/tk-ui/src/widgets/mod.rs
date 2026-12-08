@@ -613,34 +613,40 @@ pub fn dual_area_sparkline(
 
     let readout_galley = p.layout_no_wrap(
         readout.to_string(),
-        FontId::monospace(theme::FONT_CAPTION),
-        theme::TEXT_PRIMARY,
+        FontId::monospace(12.5),
+        Color32::from_rgb(0xf0, 0xed, 0xe6),
     );
-    let readout_w = readout_galley.size().x;
+    let val_width = readout_galley.size().x;
     p.galley(
-        pos2(rect.max.x - 10.0 - readout_w, rect.min.y + 8.0),
+        pos2(rect.max.x - 10.0 - val_width, rect.min.y + 7.0),
         readout_galley,
-        theme::TEXT_PRIMARY,
+        Color32::from_rgb(0xf0, 0xed, 0xe6),
     );
 
-    let title_max_x = (rect.max.x - readout_w - 20.0).max(rect.min.x + 24.0);
+    let avail_w = (rect.width() - 20.0).max(40.0);
+    let title_w = (avail_w - val_width - 12.0).max(24.0);
     let title_clip = Rect::from_min_max(
         pos2(rect.min.x + 10.0, rect.min.y + 4.0),
-        pos2(title_max_x, rect.min.y + 24.0),
+        pos2(rect.min.x + 10.0 + title_w, rect.min.y + 24.0),
     );
-    let title_galley =
-        p.layout_no_wrap(title.to_string(), theme::caption_font(), theme::TEXT_MUTED);
+    let title_galley = p.layout(
+        title.to_string(),
+        FontId::proportional(12.5),
+        Color32::from_rgb(0xb4, 0xb4, 0xbc),
+        title_w,
+    );
     p.with_clip_rect(title_clip).galley(
-        pos2(rect.min.x + 10.0, rect.min.y + 8.0),
+        pos2(rect.min.x + 10.0, rect.min.y + 7.0),
         title_galley,
-        theme::TEXT_MUTED,
+        Color32::from_rgb(0xb4, 0xb4, 0xbc),
     );
 
-    let plot = Rect::from_min_max(
-        pos2(rect.min.x + 8.0, rect.min.y + 28.0),
-        pos2(rect.max.x - 8.0, rect.max.y - 6.0),
+    let inner_rect = Rect::from_min_max(
+        pos2(rect.min.x + 2.0, rect.min.y + 24.0),
+        pos2(rect.max.x - 2.0, rect.max.y - 2.0),
     );
-    if plot.width() <= 4.0 || plot.height() <= 4.0 {
+    let plot_rect = inner_rect.shrink2(vec2(8.0, 6.0));
+    if plot_rect.width() <= 8.0 || plot_rect.height() <= 10.0 {
         return;
     }
 
@@ -654,20 +660,25 @@ pub fn dual_area_sparkline(
         1.0_f32,
         Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14),
     );
-    for frac in [0.0_f32, 0.5, 1.0] {
-        let y = plot.max.y - frac * plot.height();
-        p.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], grid_stroke);
+    let y_top = plot_rect.min.y + 4.0;
+    let y_bot = plot_rect.max.y - 4.0;
+    let y_mid = (y_top + y_bot) * 0.5;
+    for y in [y_top, y_mid, y_bot] {
+        p.line_segment(
+            [pos2(plot_rect.min.x, y), pos2(plot_rect.max.x - 4.0, y)],
+            grid_stroke,
+        );
     }
     p.text(
-        pos2(plot.max.x - 2.0, plot.min.y + 1.0),
-        Align2::RIGHT_TOP,
+        pos2(plot_rect.min.x + 2.0, plot_rect.min.y),
+        Align2::LEFT_TOP,
         format!("{max_val:.1} MB/s"),
-        FontId::monospace(9.5),
-        Color32::from_rgba_unmultiplied(0xb4, 0xb4, 0xbc, 120),
+        FontId::monospace(10.5),
+        Color32::from_rgb(0x7e, 0x80, 0x8a),
     );
 
-    draw_series(p, plot, secondary, max_val, secondary_color);
-    draw_series(p, plot, primary, max_val, primary_color);
+    draw_series(p, plot_rect, secondary, max_val, secondary_color);
+    draw_series(p, plot_rect, primary, max_val, primary_color);
 }
 
 fn catmull_rom(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
@@ -690,13 +701,20 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
     if samples.len() < 2 {
         return;
     }
+    let x_min = plot.min.x;
+    let x_max = (plot.max.x - 4.0).max(x_min + 1.0);
+    let y_min = plot.min.y + 4.0;
+    let y_max = (plot.max.y - 4.0).max(y_min + 1.0);
+    let x_span = x_max - x_min;
+    let y_span = y_max - y_min;
+
     let count = samples.len();
     let raw_pts: Vec<Pos2> = samples
         .iter()
         .enumerate()
         .map(|(i, &val)| {
-            let x = plot.min.x + (i as f32 / (count - 1) as f32) * plot.width();
-            let y = plot.max.y - (val / max_val).clamp(0.0, 1.0) * plot.height();
+            let x = x_min + (i as f32 / (count - 1) as f32) * x_span;
+            let y = y_max - (val / max_val).clamp(0.0, 1.0) * y_span;
             pos2(x, y)
         })
         .collect();
@@ -710,14 +728,11 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
         for step in 0..4 {
             let t = step as f32 / 4.0;
             let pt = catmull_rom(p0, p1, p2, p3, t);
-            smooth_pts.push(pos2(
-                pt.x.clamp(plot.min.x, plot.max.x),
-                pt.y.clamp(plot.min.y, plot.max.y),
-            ));
+            smooth_pts.push(pos2(pt.x.clamp(x_min, x_max), pt.y.clamp(y_min, y_max)));
         }
     }
     if let Some(&last) = raw_pts.last() {
-        smooth_pts.push(last);
+        smooth_pts.push(pos2(last.x.clamp(x_min, x_max), last.y.clamp(y_min, y_max)));
     }
 
     // Translucent vertical gradient area fill underneath
@@ -726,7 +741,7 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
     let mut mesh = egui::Mesh::default();
     for (idx, &pt) in smooth_pts.iter().enumerate() {
         mesh.colored_vertex(pt, top_col);
-        mesh.colored_vertex(pos2(pt.x, plot.max.y), bot_col);
+        mesh.colored_vertex(pos2(pt.x, y_max), bot_col);
         if idx > 0 {
             let base = (idx as u32 - 1) * 2;
             mesh.add_triangle(base, base + 2, base + 1);
@@ -742,9 +757,9 @@ fn draw_series(p: &Painter, plot: Rect, samples: &[f32], max_val: f32, color: Co
     if let Some(&end_pt) = smooth_pts.last() {
         p.circle_filled(
             end_pt,
-            5.0,
+            5.5,
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 64),
         );
-        p.circle_filled(end_pt, 2.5, color);
+        p.circle_filled(end_pt, 3.5, color);
     }
 }

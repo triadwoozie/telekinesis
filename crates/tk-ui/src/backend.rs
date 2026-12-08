@@ -688,10 +688,15 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             tokio::spawn(async move {
                                 match detect_primary_executable(&folder) {
                                     Some(detected) => {
+                                        let game_dir = if folder.is_file() {
+                                            folder.parent().unwrap_or(&folder).to_path_buf()
+                                        } else {
+                                            folder.clone()
+                                        };
                                         let exe_path = detected.path;
                                         let platform = detected.platform;
                                         let pe_meta = detected.pe_metadata;
-                                        let fallback_title = folder
+                                        let fallback_title = game_dir
                                             .file_name()
                                             .and_then(|n| n.to_str())
                                             .unwrap_or("Imported Game")
@@ -725,7 +730,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         #[cfg(target_os = "linux")]
                                         let linuwux_config = {
                                             let linuwux_rep = detect_and_patch_linuwux(
-                                                &folder,
+                                                &game_dir,
                                                 &final_title,
                                                 steam_app_id,
                                             );
@@ -759,7 +764,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             game_id,
                                             title: final_title,
                                             exe_path,
-                                            install_dir: folder,
+                                            install_dir: game_dir,
                                             prefix_path: prefix_dir.clone(),
                                             steam_app_id,
                                             cover_path: steam_art

@@ -14,6 +14,7 @@ use tk_core::classifier::{FitGirlFileCategory, evaluate_system_ram_cap, format_b
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowseTarget {
     Source,
+    LocalGame,
     Staging,
     InstallDir,
 }
@@ -31,10 +32,12 @@ pub fn spawn_async_browse(
                 .pick_file()
                 .await
                 .map(|f| f.path().to_path_buf()),
-            BrowseTarget::Staging | BrowseTarget::InstallDir => rfd::AsyncFileDialog::new()
-                .pick_folder()
-                .await
-                .map(|f| f.path().to_path_buf()),
+            BrowseTarget::LocalGame | BrowseTarget::Staging | BrowseTarget::InstallDir => {
+                rfd::AsyncFileDialog::new()
+                    .pick_folder()
+                    .await
+                    .map(|f| f.path().to_path_buf())
+            }
         };
         if let Some(path) = picked {
             let _ = tx.send((target, path));
@@ -85,8 +88,17 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
     let mut trigger_install = false;
 
     let screen = ctx.content_rect();
-    let modal_w = (screen.width() - 48.0).clamp(480.0, 920.0);
-    let modal_h = (screen.height() - 48.0).clamp(360.0, 580.0);
+    let is_resolved = modal.resolved.is_some();
+    let modal_w = if is_resolved {
+        (screen.width() - 48.0).clamp(480.0, 920.0)
+    } else {
+        (screen.width() - 48.0).clamp(460.0, 680.0)
+    };
+    let modal_h = if is_resolved {
+        (screen.height() - 48.0).clamp(360.0, 580.0)
+    } else {
+        (screen.height() - 48.0).clamp(320.0, 360.0)
+    };
 
     let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
     egui::Window::new("Add Repack")
@@ -106,78 +118,227 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_max_size(vec2(modal_w - 48.0, modal_h - 48.0));
 
-            // Header (height = 36.0)
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 36.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new("Install Repack")
-                            .size(theme::FONT_TITLE)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
-                            .clicked()
+            if !is_resolved {
+                // Initial / Source-Selection State: Vertically split into Install Repack + Add Locally Installed Game
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 32.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new("Install Repack")
+                                .size(16.0)
+                                .strong()
+                                .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    },
+                );
+                ui.label(
+                    RichText::new("Paste a magnet URI or select a .torrent file.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 36.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let input_w = (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
+                        ui.add_sized(
+                            vec2(input_w, 36.0),
+                            egui::TextEdit::singleline(&mut modal.source_input)
+                                .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
+                                .vertical_align(Align::Center)
+                                .margin(Margin::symmetric(12, 8)),
+                        );
+                        if widgets::secondary_button(
+                            ui,
+                            Some(icons::FOLDER_OPEN),
+                            "Browse",
+                            Some(112.0),
+                            36.0,
+                        )
+                        .clicked()
                         {
+                            spawn_async_browse(
+                                &app.backend.rt_handle,
+                                ctx.clone(),
+                                app.browse_tx.clone(),
+                                BrowseTarget::Source,
+                            );
+                        }
+                        if widgets::primary_button(ui, None, "Load", Some(112.0), 36.0).clicked()
+                            && !modal.source_input.trim().is_empty()
+                        {
+                            modal.resolving = true;
+                            modal.error = None;
+                            trigger_resolve = Some(modal.source_input.trim().to_string());
+                        }
+                    },
+                );
+
+                if modal.resolving {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Resolving torrent metadata...")
+                            .size(12.0)
+                            .color(theme::ACCENT_TELEMETRY),
+                    );
+                }
+                if let Some(err) = &modal.error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(12.0).color(theme::STATUS_ERR));
+                }
+
+                // 1px #2e3036 divider with centered "or" label (16px vertical margin)
+                ui.add_space(16.0);
+                let (div_rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                let dp = ui.painter();
+                let or_galley = dp.layout_no_wrap(
+                    "or".to_string(),
+                    egui::FontId::proportional(11.5),
+                    Color32::from_rgb(0x7e, 0x80, 0x8a),
+                );
+                let or_w = or_galley.size().x + 16.0;
+                let line_y = div_rect.center().y;
+                let left_end = (div_rect.center().x - or_w * 0.5).max(div_rect.min.x);
+                let right_start = (div_rect.center().x + or_w * 0.5).min(div_rect.max.x);
+                let div_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36));
+                dp.line_segment([pos2(div_rect.min.x, line_y), pos2(left_end, line_y)], div_stroke);
+                dp.line_segment([pos2(right_start, line_y), pos2(div_rect.max.x, line_y)], div_stroke);
+                dp.galley(
+                    pos2(
+                        div_rect.center().x - or_galley.size().x * 0.5,
+                        div_rect.center().y - or_galley.size().y * 0.5,
+                    ),
+                    or_galley,
+                    Color32::from_rgb(0x7e, 0x80, 0x8a),
+                );
+                ui.add_space(16.0);
+
+                // Bottom Section: Add Locally Installed Game
+                ui.label(
+                    RichText::new("Add Locally Installed Game")
+                        .size(16.0)
+                        .strong()
+                        .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Import an already-installed game folder or executable on this drive.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(0x7e, 0x80, 0x8a)),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 36.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let input_w = (ui.available_width() - 112.0 * 2.0 - 16.0).max(160.0);
+                        ui.add_sized(
+                            vec2(input_w, 36.0),
+                            egui::TextEdit::singleline(&mut modal.local_game_input)
+                                .hint_text("/path/to/game/folder or executable")
+                                .vertical_align(Align::Center)
+                                .margin(Margin::symmetric(12, 8)),
+                        );
+                        if widgets::secondary_button(
+                            ui,
+                            Some(icons::FOLDER_OPEN),
+                            "Browse",
+                            Some(112.0),
+                            36.0,
+                        )
+                        .clicked()
+                        {
+                            spawn_async_browse(
+                                &app.backend.rt_handle,
+                                ctx.clone(),
+                                app.browse_tx.clone(),
+                                BrowseTarget::LocalGame,
+                            );
+                        }
+                        if widgets::primary_button(ui, None, "Add Game", Some(112.0), 36.0)
+                            .clicked()
+                            && !modal.local_game_input.trim().is_empty()
+                        {
+                            let folder = PathBuf::from(modal.local_game_input.trim());
+                            app.send_cmd(BackendCommand::ScanExistingGameFolder { folder });
                             keep_open = false;
                         }
-                    });
-                },
-            );
-            ui.add_space(6.0);
-
-            // Source Row (height = 32.0): TextEdit + async Browse (88x30) + Resolve (88x30)
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 32.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let input_w = (ui.available_width() - 192.0).max(160.0);
-                    ui.add_sized(
-                        vec2(input_w, 30.0),
-                        egui::TextEdit::singleline(&mut modal.source_input)
-                            .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
-                            .vertical_align(Align::Center)
-                            .margin(Margin::symmetric(10, 5)),
-                    );
-                    if widgets::secondary_button(
-                        ui,
-                        Some(icons::FOLDER_OPEN),
-                        "Browse",
-                        Some(88.0),
-                        30.0,
-                    )
-                    .clicked()
-                    {
-                        spawn_async_browse(
-                            &app.backend.rt_handle,
-                            ctx.clone(),
-                            app.browse_tx.clone(),
-                            BrowseTarget::Source,
-                        );
-                    }
-                    if widgets::primary_button(ui, None, "Resolve", Some(88.0), 30.0).clicked()
-                        && !modal.source_input.trim().is_empty()
-                    {
-                        modal.resolving = true;
-                        modal.error = None;
-                        trigger_resolve = Some(modal.source_input.trim().to_string());
-                    }
-                },
-            );
-
-            if modal.resolving {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Resolving torrent metadata...")
-                        .color(theme::ACCENT_TELEMETRY),
+                    },
                 );
-            }
-            if let Some(err) = &modal.error {
-                ui.add_space(8.0);
-                ui.label(RichText::new(err).color(theme::STATUS_ERR));
+            } else {
+                // Header (height = 36.0)
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 36.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new("Install Repack")
+                                .size(theme::FONT_TITLE)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    },
+                );
+                ui.add_space(6.0);
+
+                // Source Row (height = 32.0): TextEdit + async Browse (88x30) + Resolve (88x30)
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 32.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let input_w = (ui.available_width() - 192.0).max(160.0);
+                        ui.add_sized(
+                            vec2(input_w, 30.0),
+                            egui::TextEdit::singleline(&mut modal.source_input)
+                                .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
+                                .vertical_align(Align::Center)
+                                .margin(Margin::symmetric(10, 5)),
+                        );
+                        if widgets::secondary_button(
+                            ui,
+                            Some(icons::FOLDER_OPEN),
+                            "Browse",
+                            Some(88.0),
+                            30.0,
+                        )
+                        .clicked()
+                        {
+                            spawn_async_browse(
+                                &app.backend.rt_handle,
+                                ctx.clone(),
+                                app.browse_tx.clone(),
+                                BrowseTarget::Source,
+                            );
+                        }
+                        if widgets::primary_button(ui, None, "Resolve", Some(88.0), 30.0).clicked()
+                            && !modal.source_input.trim().is_empty()
+                        {
+                            modal.resolving = true;
+                            modal.error = None;
+                            trigger_resolve = Some(modal.source_input.trim().to_string());
+                        }
+                    },
+                );
             }
 
             if let Some(resolved) = &modal.resolved {
@@ -412,17 +573,13 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                                ui.allocate_ui_with_layout(
-                                                    vec2(74.0, 32.0),
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new("RAM Limit:")
-                                                                .color(theme::TEXT_BODY),
-                                                        );
-                                                    },
+                                                ui.label(
+                                                    RichText::new("RAM Limit:")
+                                                        .size(13.0)
+                                                        .color(Color32::from_rgb(0xb4, 0xb4, 0xbc)),
                                                 );
                                                 egui::ComboBox::from_id_salt("pf_ram_limit")
+                                                    .height(30.0)
                                                     .selected_text(modal.ram_cap_mode.label())
                                                     .show_ui(ui, |ui| {
                                                         for m in [
@@ -441,63 +598,81 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                                             },
                                         );
 
-                                        // Peak vs. Final Disk Space Footprint Bar
+                                        // Unified Two-Segment Peak vs. Final Disk Space Footprint Bar
                                         ui.add_space(12.0);
                                         let estimated_unpacked =
                                             ((total_selected as f64) * 1.45).round() as u64;
                                         let temp_overhead = total_selected;
-                                        let peak_bytes = estimated_unpacked + temp_overhead;
-                                        let denom =
-                                            free_bytes.max(peak_bytes).max(1) as f32;
+                                        let peak_bytes = (estimated_unpacked + temp_overhead).max(1);
+                                        let final_ratio =
+                                            (estimated_unpacked as f32 / peak_bytes as f32)
+                                                .clamp(0.05, 0.95);
+                                        let exceeds_free = free_bytes > 0 && peak_bytes > free_bytes;
 
                                         let (bar_rect, _) = ui.allocate_exact_size(
                                             vec2((left_w - 4.0).max(120.0), 10.0),
                                             Sense::hover(),
                                         );
+                                        let cap_radius = CornerRadius::same(5);
                                         let bp = ui.painter();
-                                        bp.rect_filled(
+                                        let clipped = bp.with_clip_rect(bar_rect);
+                                        let split_x =
+                                            bar_rect.min.x + bar_rect.width() * final_ratio;
+                                        clipped.rect_filled(
                                             bar_rect,
-                                            CornerRadius::same(5),
-                                            Color32::from_rgb(0x16, 0x17, 0x1a),
+                                            cap_radius,
+                                            Color32::from_rgb(0xde, 0xb0, 0x32),
                                         );
-                                        let final_w = ((estimated_unpacked as f32 / denom)
-                                            * bar_rect.width())
-                                        .clamp(0.0, bar_rect.width());
-                                        let peak_w = ((temp_overhead as f32 / denom)
-                                            * bar_rect.width())
-                                        .clamp(0.0, (bar_rect.width() - final_w).max(0.0));
-                                        if final_w > 1.0 {
-                                            bp.rect_filled(
-                                                Rect::from_min_size(
-                                                    bar_rect.min,
-                                                    vec2(final_w, bar_rect.height()),
+                                        clipped.rect_filled(
+                                            Rect::from_min_max(
+                                                bar_rect.min,
+                                                pos2(split_x, bar_rect.max.y),
+                                            ),
+                                            cap_radius,
+                                            Color32::from_rgb(0x4e, 0xa6, 0x7a),
+                                        );
+                                        // Crisp 1.5px #161618 vertical seam
+                                        clipped.line_segment(
+                                            [
+                                                pos2(split_x, bar_rect.min.y),
+                                                pos2(split_x, bar_rect.max.y),
+                                            ],
+                                            Stroke::new(1.5_f32, Color32::from_rgb(0x16, 0x16, 0x18)),
+                                        );
+                                        if exceeds_free {
+                                            bp.rect_stroke(
+                                                bar_rect,
+                                                cap_radius,
+                                                Stroke::new(
+                                                    1.5_f32,
+                                                    Color32::from_rgb(0x96, 0x44, 0x3a),
                                                 ),
-                                                CornerRadius::same(5),
-                                                Color32::from_rgb(0x4e, 0xa6, 0x7a),
-                                            );
-                                        }
-                                        if peak_w > 1.0 {
-                                            bp.rect_filled(
-                                                Rect::from_min_size(
-                                                    pos2(bar_rect.min.x + final_w, bar_rect.min.y),
-                                                    vec2(peak_w, bar_rect.height()),
-                                                ),
-                                                CornerRadius::same(5),
-                                                Color32::from_rgb(0xde, 0xb0, 0x32),
+                                                egui::StrokeKind::Outside,
                                             );
                                         }
 
                                         ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Peak during install: {} · Final after cleanup: {} · Free: {}",
-                                                format_bytes(peak_bytes),
-                                                format_bytes(estimated_unpacked),
-                                                free_space
-                                            ))
-                                            .size(11.0)
-                                            .color(theme::TEXT_MUTED),
-                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Final after cleanup: {} · Temporary staging: {} · ",
+                                                    format_bytes(estimated_unpacked),
+                                                    format_bytes(temp_overhead),
+                                                ))
+                                                .size(11.0)
+                                                .color(theme::TEXT_MUTED),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("Free: {free_space}"))
+                                                    .size(11.0)
+                                                    .color(if exceeds_free {
+                                                        Color32::from_rgb(0x96, 0x44, 0x3a)
+                                                    } else {
+                                                        theme::TEXT_MUTED
+                                                    }),
+                                            );
+                                        });
                                     });
                             });
 

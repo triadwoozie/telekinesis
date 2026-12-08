@@ -54,10 +54,70 @@ fn is_executable_unix(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Scans `install_dir` for the most likely primary game executable:
+fn classify_candidate_file(path: &Path) -> Option<(u64, DetectedExecutable)> {
+    let file_name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_ignored_binary_name(&file_name_lower) {
+        return None;
+    }
+
+    let meta = std::fs::metadata(path).ok()?;
+    let size = meta.len();
+
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        if let Some(hdr) = read_header(path)
+            && has_mz_magic(&hdr)
+            && let Ok(pe_meta) = inspect_pe_file(path)
+        {
+            return Some((
+                size,
+                DetectedExecutable {
+                    path: path.to_path_buf(),
+                    platform: GamePlatform::WindowsProton,
+                    pe_metadata: Some(pe_meta),
+                },
+            ));
+        }
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let is_appimage = file_name_lower.ends_with(".appimage");
+        let is_sh = file_name_lower.ends_with(".sh");
+        let is_exec = is_executable_unix(&meta);
+        let is_elf = read_header(path).is_some_and(|hdr| has_elf_magic(&hdr));
+
+        if (is_elf && is_exec) || is_appimage || (is_sh && is_exec) {
+            let score = if is_sh { size / 4 + 1 } else { size };
+            return Some((
+                score,
+                DetectedExecutable {
+                    path: path.to_path_buf(),
+                    platform: GamePlatform::LinuxNative,
+                    pe_metadata: None,
+                },
+            ));
+        }
+    }
+
+    None
+}
+
+/// Scans `install_dir` (or a single executable file) for the most likely primary game executable:
 /// - `MZ` PE `.exe` -> `GamePlatform::WindowsProton`
 /// - On Linux: `+x` `\x7fELF` binaries, `.AppImage`, or `.sh` entrypoints -> `GamePlatform::LinuxNative`
 pub fn detect_primary_executable(install_dir: &Path) -> Option<DetectedExecutable> {
+    if install_dir.is_file() {
+        return classify_candidate_file(install_dir).map(|(_, d)| d);
+    }
+
     let mut stack = vec![install_dir.to_path_buf()];
     let mut candidates: Vec<(u64, DetectedExecutable)> = Vec::new();
 
@@ -78,64 +138,8 @@ pub fn detect_primary_executable(install_dir: &Path) -> Option<DetectedExecutabl
                 }
                 continue;
             }
-
-            let file_name_lower = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if is_ignored_binary_name(&file_name_lower) {
-                continue;
-            }
-
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let size = meta.len();
-
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-            {
-                if let Some(hdr) = read_header(&path)
-                    && has_mz_magic(&hdr)
-                    && let Ok(pe_meta) = inspect_pe_file(&path)
-                {
-                    candidates.push((
-                        size,
-                        DetectedExecutable {
-                            path,
-                            platform: GamePlatform::WindowsProton,
-                            pe_metadata: Some(pe_meta),
-                        },
-                    ));
-                }
-                continue;
-            }
-
-            #[cfg(target_os = "linux")]
-            {
-                let is_appimage = file_name_lower.ends_with(".appimage");
-                let is_sh = file_name_lower.ends_with(".sh");
-                let is_exec = is_executable_unix(&meta);
-                let is_elf = if let Some(hdr) = read_header(&path) {
-                    has_elf_magic(&hdr)
-                } else {
-                    false
-                };
-
-                if (is_elf && is_exec) || is_appimage || (is_sh && is_exec) {
-                    // Weight native ELF/AppImage slightly above .sh wrappers of the same dir
-                    let score = if is_sh { size / 4 + 1 } else { size };
-                    candidates.push((
-                        score,
-                        DetectedExecutable {
-                            path,
-                            platform: GamePlatform::LinuxNative,
-                            pe_metadata: None,
-                        },
-                    ));
-                }
+            if let Some(cand) = classify_candidate_file(&path) {
+                candidates.push(cand);
             }
         }
     }
