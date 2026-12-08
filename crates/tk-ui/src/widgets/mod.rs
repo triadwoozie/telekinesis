@@ -242,12 +242,17 @@ pub fn icon_button(ui: &mut Ui, size: Vec2, active: bool, tooltip: &str, glyph: 
 
 /// Single-container 68x32px List/Grid segmented toggle with asymmetric active rounding.
 pub fn segmented_view_toggle(ui: &mut Ui, is_grid: bool) -> (Response, Response) {
-    let (rect, _) = ui.allocate_exact_size(vec2(68.0, 32.0), Sense::hover());
+    let (raw_rect, _) = ui.allocate_exact_size(vec2(68.0, 32.0), Sense::hover());
+    let rect = Rect::from_min_size(
+        pos2(raw_rect.min.x.round(), raw_rect.min.y.round()),
+        vec2(68.0, 32.0),
+    );
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS_CONTROL, theme::CARD_BG);
 
-    let left_rect = Rect::from_min_max(rect.min, pos2(rect.center().x, rect.max.y));
-    let right_rect = Rect::from_min_max(pos2(rect.center().x, rect.min.y), rect.max);
+    let div_x = rect.center().x;
+    let left_rect = Rect::from_min_max(rect.min, pos2(div_x, rect.max.y));
+    let right_rect = Rect::from_min_max(pos2(div_x, rect.min.y), rect.max);
 
     let left_resp = ui.interact(left_rect, ui.id().with("seg_list"), Sense::click());
     let right_resp = ui.interact(right_rect, ui.id().with("seg_grid"), Sense::click());
@@ -286,10 +291,7 @@ pub fn segmented_view_toggle(ui: &mut Ui, is_grid: bool) -> (Response, Response)
     }
 
     p.line_segment(
-        [
-            pos2(rect.center().x, rect.min.y + 1.0),
-            pos2(rect.center().x, rect.max.y - 1.0),
-        ],
+        [pos2(div_x, rect.min.y + 1.0), pos2(div_x, rect.max.y - 1.0)],
         Stroke::new(1.0_f32, theme::BORDER),
     );
     p.rect_stroke(
@@ -299,32 +301,40 @@ pub fn segmented_view_toggle(ui: &mut Ui, is_grid: bool) -> (Response, Response)
         StrokeKind::Inside,
     );
 
-    icons::paint_glyph(
-        p,
-        left_rect.center(),
-        icons::LIST_BULLETS,
-        14.0,
-        if !is_grid {
-            theme::ACCENT_TELEMETRY
-        } else {
-            theme::TEXT_BODY
-        },
-    );
-    icons::paint_glyph(
-        p,
-        right_rect.center(),
-        icons::SQUARES_FOUR,
-        14.0,
-        if is_grid {
-            theme::ACCENT_TELEMETRY
-        } else {
-            theme::TEXT_BODY
-        },
-    );
+    let list_col = if !is_grid {
+        theme::ACCENT_TELEMETRY
+    } else {
+        theme::TEXT_BODY
+    };
+    let lc = left_rect.center();
+    for dy in [-4.0_f32, 0.0, 4.0] {
+        p.line_segment(
+            [pos2(lc.x - 5.5, lc.y + dy), pos2(lc.x + 5.5, lc.y + dy)],
+            Stroke::new(1.5_f32, list_col),
+        );
+    }
+
+    let grid_col = if is_grid {
+        theme::ACCENT_TELEMETRY
+    } else {
+        theme::TEXT_BODY
+    };
+    let rc = right_rect.center();
+    for dx in [-3.5_f32, 3.5] {
+        for dy in [-3.5_f32, 3.5] {
+            let sq = Rect::from_center_size(pos2(rc.x + dx, rc.y + dy), vec2(5.0, 5.0));
+            p.rect_stroke(
+                sq,
+                CornerRadius::same(1),
+                Stroke::new(1.4_f32, grid_col),
+                StrokeKind::Inside,
+            );
+        }
+    }
 
     (
         left_resp.on_hover_text("List View"),
-        right_resp.on_hover_text("Grid View"),
+        right_resp.on_hover_text("Box View"),
     )
 }
 

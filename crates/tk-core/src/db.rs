@@ -124,6 +124,17 @@ impl Database {
                 owner_id TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS achievements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id TEXT NOT NULL REFERENCES games(game_id) ON DELETE CASCADE,
+                achievement_key TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                description TEXT,
+                unlocked_at TEXT NOT NULL,
+                source TEXT NOT NULL,
+                UNIQUE(game_id, achievement_key)
+            );
             "#,
         )?;
 
@@ -698,5 +709,93 @@ impl Database {
     pub fn clear_defender_exclusions(&self) -> Result<(), CoreError> {
         self.conn.execute("DELETE FROM defender_exclusions", [])?;
         Ok(())
+    }
+
+    pub fn record_playtime_delta(
+        &self,
+        game_id: &str,
+        delta_secs: u64,
+        last_played_at: Option<i64>,
+    ) -> Result<u64, CoreError> {
+        if let Some(ts) = last_played_at {
+            self.conn.execute(
+                "UPDATE games SET playtime_seconds = playtime_seconds + ?1, last_played_at = ?2 WHERE game_id = ?3",
+                params![delta_secs as i64, ts, game_id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE games SET playtime_seconds = playtime_seconds + ?1 WHERE game_id = ?2",
+                params![delta_secs as i64, game_id],
+            )?;
+        }
+        let total: i64 = self.conn.query_row(
+            "SELECT playtime_seconds FROM games WHERE game_id = ?1",
+            params![game_id],
+            |r| r.get(0),
+        )?;
+        Ok(total.max(0) as u64)
+    }
+
+    pub fn upsert_achievements(
+        &self,
+        game_id: &str,
+        items: &[crate::achievements::ParsedAchievement],
+    ) -> Result<Vec<crate::achievements::UnlockedAchievement>, CoreError> {
+        let mut newly_unlocked = Vec::new();
+        for item in items {
+            let inserted = self.conn.execute(
+                r#"
+                INSERT OR IGNORE INTO achievements (
+                    game_id, achievement_key, display_name, description, unlocked_at, source
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                params![
+                    game_id,
+                    item.achievement_key,
+                    item.display_name,
+                    item.description,
+                    item.unlocked_at,
+                    item.source
+                ],
+            )?;
+            if inserted > 0 {
+                let id = self.conn.last_insert_rowid();
+                newly_unlocked.push(crate::achievements::UnlockedAchievement {
+                    id,
+                    game_id: game_id.to_string(),
+                    achievement_key: item.achievement_key.clone(),
+                    display_name: item.display_name.clone(),
+                    description: item.description.clone(),
+                    unlocked_at: item.unlocked_at.clone(),
+                    source: item.source.clone(),
+                });
+            }
+        }
+        Ok(newly_unlocked)
+    }
+
+    pub fn list_achievements(
+        &self,
+        game_id: &str,
+    ) -> Result<Vec<crate::achievements::UnlockedAchievement>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, game_id, achievement_key, display_name, description, unlocked_at, source FROM achievements WHERE game_id = ?1 ORDER BY unlocked_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![game_id], |row| {
+            Ok(crate::achievements::UnlockedAchievement {
+                id: row.get("id")?,
+                game_id: row.get("game_id")?,
+                achievement_key: row.get("achievement_key")?,
+                display_name: row.get("display_name")?,
+                description: row.get("description")?,
+                unlocked_at: row.get("unlocked_at")?,
+                source: row.get("source")?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }

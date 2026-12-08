@@ -110,7 +110,7 @@ pub struct LibraryFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Inspector,
-    Activity,
+    Achievements,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +181,7 @@ pub struct PreFlightState {
     pub install_dir: PathBuf,
     pub add_defender_exclusions: bool,
     pub ram_cap_mode: RamCapMode,
+    #[allow(dead_code)]
     pub filter_files_open: bool,
     pub unverified_acknowledged: bool,
 }

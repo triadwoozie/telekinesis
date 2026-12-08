@@ -51,10 +51,34 @@ pub struct Settings {
     pub defender_prompt_mode: DefenderPromptMode,
     #[serde(default = "default_true")]
     pub prompt_windows_import: bool,
+    #[serde(default = "default_tile_width")]
+    pub library_tile_width: f32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_tile_width() -> f32 {
+    180.0
+}
+
+/// Formats a duration in seconds into a concise human-readable playtime string
+/// (`0m`, `45m`, `6h`, `126h 28m`).
+pub fn format_playtime(secs: u64) -> String {
+    let total_mins = secs / 60;
+    if total_mins == 0 {
+        return "0m".to_string();
+    }
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    if hours == 0 {
+        format!("{mins}m")
+    } else if mins == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {mins}m")
+    }
 }
 
 impl Settings {
@@ -70,6 +94,7 @@ impl Settings {
             ram_cap_mode: RamCapMode::Auto,
             defender_prompt_mode: DefenderPromptMode::AskBeforeRepackInstalls,
             prompt_windows_import: true,
+            library_tile_width: 180.0,
         }
     }
 }

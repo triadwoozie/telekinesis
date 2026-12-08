@@ -22,15 +22,17 @@ pub struct PosterGridMetrics {
     pub total_card_h: f32,
 }
 
-/// Computes exact 2:3 vertical poster card dimensions dynamically from the available grid width.
-pub fn compute_poster_grid_metrics(avail_width: f32) -> PosterGridMetrics {
+/// Computes exact 2:3 vertical poster card dimensions dynamically from the available grid width
+/// and target tile width (`140.0..=280.0`).
+pub fn compute_poster_grid_metrics(avail_width: f32, target_tile_w: f32) -> PosterGridMetrics {
+    let target = target_tile_w.clamp(140.0, 280.0);
     let gutter = 14.0;
-    let cols = ((avail_width + gutter) / (156.0 + gutter))
+    let cols = ((avail_width + gutter) / (target + gutter))
         .floor()
-        .clamp(2.0, 6.0) as usize;
+        .max(1.0) as usize;
     let cover_w = ((avail_width - gutter * (cols - 1) as f32) / cols as f32)
         .floor()
-        .max(80.0);
+        .max(100.0);
     let cover_h = (cover_w * 1.5).round();
     let footer_h = 32.0;
     PosterGridMetrics {
@@ -351,13 +353,7 @@ pub fn render_cover_card(
         }
     };
 
-    let playtime_str = if game.playtime_seconds >= 3600 {
-        format!("{:.1}h", game.playtime_seconds as f64 / 3600.0)
-    } else if game.playtime_seconds >= 60 {
-        format!("{}m", game.playtime_seconds / 60)
-    } else {
-        "0m".to_string()
-    };
+    let playtime_str = tk_core::format_playtime(game.playtime_seconds);
     let install_size = app
         .prefix_stats
         .per_game_bytes
@@ -405,21 +401,25 @@ mod tests {
 
     #[test]
     fn poster_grid_metrics_respects_breakpoints_and_2_3_aspect_ratio() {
-        let compact = compute_poster_grid_metrics(500.0);
+        let compact = compute_poster_grid_metrics(500.0, 156.0);
         assert_eq!(compact.cols, 3);
         assert_eq!(compact.cover_h, (compact.cover_w * 1.5).round());
         assert_eq!(compact.total_card_h, compact.cover_h + compact.footer_h);
 
-        let narrow = compute_poster_grid_metrics(900.0);
+        let narrow = compute_poster_grid_metrics(900.0, 156.0);
         assert_eq!(narrow.cols, 5);
         assert_eq!(narrow.gutter, 14.0);
         assert_eq!(narrow.cover_h, (narrow.cover_w * 1.5).round());
         assert_eq!(narrow.total_card_h, narrow.cover_h + narrow.footer_h);
 
-        let wide = compute_poster_grid_metrics(1200.0);
-        assert_eq!(wide.cols, 6);
+        let wide = compute_poster_grid_metrics(1200.0, 156.0);
+        assert_eq!(wide.cols, 7);
         assert_eq!(wide.cover_h, (wide.cover_w * 1.5).round());
         assert_eq!(wide.total_card_h, wide.cover_h + wide.footer_h);
+
+        let large_tiles = compute_poster_grid_metrics(1200.0, 260.0);
+        assert_eq!(large_tiles.cols, 4);
+        assert!(large_tiles.cover_w >= 260.0);
     }
 
     #[test]

@@ -410,7 +410,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                 if selectable_option_tile(
                                     ui,
                                     col_w,
-                                    "Seed After Install (optional, default OFF)",
+                                    "Seed After Install",
                                     "Seeds up to target ratio",
                                     app.settings.seed_after_install,
                                 )

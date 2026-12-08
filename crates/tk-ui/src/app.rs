@@ -87,6 +87,7 @@ pub struct TelekinesisApp {
     pub(crate) deps_cache: HashMap<String, Vec<PrefixDependency>>,
     pub(crate) snaps_cache: HashMap<String, Vec<GameSnapshot>>,
     pub(crate) defender_cache: HashMap<String, DefenderStatus>,
+    pub(crate) achievements_cache: HashMap<String, Vec<tk_core::achievements::UnlockedAchievement>>,
 
     preflight: Option<PreFlightState>,
     pub(crate) deps_modal_game_id: Option<String>,
@@ -203,6 +204,7 @@ impl TelekinesisApp {
             deps_cache: HashMap::new(),
             snaps_cache: HashMap::new(),
             defender_cache: HashMap::new(),
+            achievements_cache: HashMap::new(),
             preflight: None,
             deps_modal_game_id: None,
             filter_popover_open: false,
@@ -355,6 +357,29 @@ impl TelekinesisApp {
                 UiEvent::DefenderLoaded { game_id, status } => {
                     self.defender_cache.insert(game_id, status);
                 }
+                UiEvent::AchievementsLoaded {
+                    game_id,
+                    achievements,
+                } => {
+                    self.achievements_cache.insert(game_id, achievements);
+                }
+                UiEvent::AchievementUnlocked {
+                    game_id,
+                    game_title,
+                    achievement,
+                } => {
+                    self.toast_text = Some(format!(
+                        "Achievement Unlocked ({}): {}",
+                        game_title, achievement.display_name
+                    ));
+                    let entry = self.achievements_cache.entry(game_id).or_default();
+                    if !entry
+                        .iter()
+                        .any(|a| a.achievement_key == achievement.achievement_key)
+                    {
+                        entry.insert(0, achievement);
+                    }
+                }
                 UiEvent::PrefixStatsLoaded(stats) => self.prefix_stats = stats,
                 UiEvent::TelemetryTick {
                     download_mbps,
@@ -492,6 +517,7 @@ impl TelekinesisApp {
             .exact_size(60.0)
             .frame(Frame::NONE.inner_margin(Margin::symmetric(24, 0)))
             .show_inside(root_ui, |ui| {
+                ui.set_clip_rect(ui.max_rect());
                 let header_rect = ui.max_rect();
                 let mid_y = header_rect.center().y;
                 let tabs_total_w = 84.0 * 4.0 + 8.0 * 3.0; // 360px
@@ -658,12 +684,12 @@ impl TelekinesisApp {
                     ui.add_space(12.0);
                     if widgets::sub_tab(
                         ui,
-                        "Activity",
-                        self.inspector_tab == InspectorTab::Activity,
+                        "Achievements",
+                        self.inspector_tab == InspectorTab::Achievements,
                     )
                     .clicked()
                     {
-                        self.inspector_tab = InspectorTab::Activity;
+                        self.inspector_tab = InspectorTab::Achievements;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button(ui, vec2(26.0, 26.0), false, "Close Dock", icons::X)
@@ -679,56 +705,93 @@ impl TelekinesisApp {
                     InspectorTab::Inspector => {
                         crate::views::inspector::render_inspector_tab(self, ctx, ui)
                     }
-                    InspectorTab::Activity => self.render_activity_tab(ui),
+                    InspectorTab::Achievements => self.render_achievements_tab(ui),
                 });
             });
     }
 
-    fn render_activity_tab(&mut self, ui: &mut Ui) {
+    fn render_achievements_tab(&mut self, ui: &mut Ui) {
         ui.label(
-            RichText::new("Active Repack Queue")
+            RichText::new("Unlocked Achievements")
                 .size(theme::FONT_SECTION)
                 .strong()
                 .color(theme::TEXT_SECTION),
         );
-        ui.add_space(6.0);
-        let active = active_jobs(&self.jobs);
-        if active.is_empty() {
+        ui.add_space(8.0);
+        let Some(selected_id) = self.inspector_game_id.as_ref() else {
             ui.label(
-                RichText::new("No active repack jobs.")
+                RichText::new("Select a game to view unlocked achievements.")
                     .size(theme::FONT_BODY)
                     .color(theme::TEXT_MUTED),
             );
+            return;
+        };
+        let list = self
+            .achievements_cache
+            .get(selected_id)
+            .cloned()
+            .unwrap_or_default();
+        if list.is_empty() {
+            Frame::new()
+                .fill(theme::INSET_BG)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(theme::RADIUS_INSET)
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 28.0).max(120.0));
+                    ui.label(
+                        RichText::new("No achievements unlocked yet")
+                            .size(theme::FONT_BODY)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
         } else {
-            for j in active {
-                Frame::new()
-                    .fill(theme::INSET_BG)
-                    .corner_radius(theme::RADIUS_INSET)
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&j.title).strong().size(theme::FONT_BODY));
-                            let anim_prog = ui.ctx().animate_value_with_time(
-                                egui::Id::new(("act_prog", &j.job_id)),
-                                j.progress,
-                                0.14,
-                            );
-                            widgets::progress_bar(
-                                ui,
-                                anim_prog,
-                                ui.available_width(),
-                                4.0,
-                                theme::ACCENT_PRIMARY,
-                            );
-                            ui.label(
-                                RichText::new(&j.status_text)
-                                    .size(theme::FONT_CAPTION)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        });
-                    });
-                ui.add_space(6.0);
-            }
+            ScrollArea::vertical()
+                .id_salt("achievements_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for ach in &list {
+                        Frame::new()
+                            .fill(theme::INSET_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(theme::RADIUS_INSET)
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 24.0).max(120.0));
+                                ui.horizontal(|ui| {
+                                    icons::paint_star_icon(
+                                        ui.painter(),
+                                        ui.next_widget_position() + vec2(7.0, 8.0),
+                                        6.0,
+                                        true,
+                                        theme::ACCENT_PRIMARY,
+                                    );
+                                    ui.add_space(18.0);
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(&ach.display_name)
+                                                .strong()
+                                                .size(theme::FONT_BODY)
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        if let Some(desc) = &ach.description {
+                                            ui.label(
+                                                RichText::new(desc)
+                                                    .size(theme::FONT_CAPTION)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new(&ach.unlocked_at)
+                                                .size(10.5)
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                    });
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
         }
     }
 
@@ -799,6 +862,28 @@ impl TelekinesisApp {
                                 self.view_mode = ViewMode::Grid;
                             }
 
+                            if self.view_mode == ViewMode::Grid {
+                                ui.add_space(4.0);
+                                let slider_resp = ui
+                                    .add_sized(
+                                        vec2(92.0, 20.0),
+                                        egui::Slider::new(
+                                            &mut self.settings.library_tile_width,
+                                            140.0..=280.0,
+                                        )
+                                        .show_value(false),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Tile width: {} px (Ctrl + Scroll)",
+                                        self.settings.library_tile_width.round() as i32
+                                    ));
+                                if slider_resp.drag_stopped() {
+                                    self.send_cmd(BackendCommand::SaveSettings(
+                                        self.settings.clone(),
+                                    ));
+                                }
+                            }
+
                             widgets::pill_search_bar(
                                 ui,
                                 &mut self.search_query,
@@ -851,7 +936,7 @@ impl TelekinesisApp {
                     return;
                 }
 
-                ScrollArea::vertical()
+                let scroll_out = ScrollArea::vertical()
                     .id_salt("library_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -866,6 +951,7 @@ impl TelekinesisApp {
                                         let metrics =
                                             crate::views::library::compute_poster_grid_metrics(
                                                 avail,
+                                                self.settings.library_tile_width,
                                             );
 
                                         let mut items: Vec<(
@@ -909,9 +995,11 @@ impl TelekinesisApp {
                                         });
                                     }
                                     ViewMode::List => {
+                                        self.render_list_header(ui);
+                                        ui.add_space(6.0);
                                         for g in &filtered_games {
                                             self.render_list_row(ctx, ui, g);
-                                            ui.add_space(8.0);
+                                            ui.add_space(6.0);
                                         }
                                     }
                                 }
@@ -921,6 +1009,23 @@ impl TelekinesisApp {
                                 }
                             });
                     });
+                if self.view_mode == ViewMode::Grid
+                    && ui.rect_contains_pointer(scroll_out.inner_rect)
+                {
+                    let zoom_delta = ctx.input(|i| {
+                        if i.modifiers.ctrl {
+                            i.smooth_scroll_delta.y
+                        } else {
+                            0.0
+                        }
+                    });
+                    if zoom_delta.abs() > 0.1 {
+                        self.settings.library_tile_width = (self.settings.library_tile_width
+                            + zoom_delta * 0.25)
+                            .clamp(140.0, 280.0);
+                        self.send_cmd(BackendCommand::SaveSettings(self.settings.clone()));
+                    }
+                }
             });
 
         if self.filter_popover_open {
@@ -1168,10 +1273,70 @@ impl TelekinesisApp {
         });
     }
 
+    fn render_list_header(&self, ui: &mut Ui) {
+        let total_w = ui.available_width();
+        let actions_w = 204.0;
+        let size_w = 88.0;
+        let runner_w = 136.0;
+        let playtime_w = 96.0;
+        let game_w = (total_w - actions_w - size_w - runner_w - playtime_w - 48.0).max(160.0);
+
+        Frame::NONE
+            .inner_margin(Margin::symmetric(14, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.allocate_ui(vec2(game_w, 18.0), |ui| {
+                        ui.label(
+                            RichText::new("GAME")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                    ui.allocate_ui(vec2(playtime_w, 18.0), |ui| {
+                        ui.label(
+                            RichText::new("PLAYTIME")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                    ui.allocate_ui(vec2(runner_w, 18.0), |ui| {
+                        ui.label(
+                            RichText::new("RUNNER")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                    ui.allocate_ui(vec2(size_w, 18.0), |ui| {
+                        ui.label(
+                            RichText::new("SIZE")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                    ui.allocate_ui(vec2(actions_w, 18.0), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("ACTIONS")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::TEXT_FAINT),
+                            );
+                        });
+                    });
+                });
+            });
+    }
+
     fn render_list_row(&mut self, ctx: &egui::Context, ui: &mut Ui, game: &GameEntry) {
         let tex = self.load_cover_texture(ctx, game);
         let is_selected = self.inspector_game_id.as_deref() == Some(&game.game_id);
         let is_running = self.running_ids.contains(&game.game_id);
+        let is_fav = self.favorites.contains(&game.game_id);
 
         Frame::new()
             .fill(theme::CARD_BG)
@@ -1184,68 +1349,182 @@ impl TelekinesisApp {
                 },
             ))
             .corner_radius(theme::RADIUS_INSET)
-            .inner_margin(Margin::same(14))
+            .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
+                let inner_w = ui.available_width();
+                let actions_w = 204.0;
+                let size_w = 88.0;
+                let runner_w = 136.0;
+                let playtime_w = 96.0;
+                let game_w =
+                    (inner_w - actions_w - size_w - runner_w - playtime_w - 32.0).max(140.0);
+
                 ui.horizontal(|ui| {
-                    let (thumb_rect, _) = ui.allocate_exact_size(vec2(28.0, 42.0), Sense::hover());
-                    if let Some(t) = tex {
-                        ui.painter().image(
-                            t.id(),
-                            thumb_rect,
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 90.0).max(100.0));
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&game.title)
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    // 1. Game: 36x54 2:3 thumbnail + title + optional version
+                    ui.allocate_ui_with_layout(
+                        vec2(game_w, 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (thumb_rect, _) =
+                                ui.allocate_exact_size(vec2(36.0, 54.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                thumb_rect,
+                                CornerRadius::same(4),
+                                theme::INSET_BG,
+                            );
+                            if let Some(t) = tex {
+                                egui::Image::new((t.id(), thumb_rect.size()))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .paint_at(ui, thumb_rect);
+                            }
+                            ui.vertical(|ui| {
+                                ui.set_max_width((game_w - 46.0).max(80.0));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&game.title)
+                                            .size(theme::FONT_BODY)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                );
+                                if let Some(ver) = game
+                                    .file_version
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("v{ver}"))
+                                                .size(theme::FONT_CAPTION)
+                                                .color(theme::TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        },
+                    );
+
+                    // 2. Playtime
+                    ui.allocate_ui_with_layout(
+                        vec2(playtime_w, 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(tk_core::format_playtime(game.playtime_seconds))
                                     .size(theme::FONT_BODY)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
+                                    .color(theme::TEXT_BODY),
+                            );
+                        },
+                    );
+
+                    // 3. Runner
+                    ui.allocate_ui_with_layout(
+                        vec2(runner_w, 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let runner_label =
+                                if game.platform == tk_core::GamePlatform::LinuxNative {
+                                    "Native"
+                                } else if !game.runner_id.trim().is_empty() {
+                                    game.runner_id.as_str()
+                                } else {
+                                    "—"
+                                };
+                            widgets::status_pill(
+                                ui,
+                                runner_label,
+                                theme::CONTROL_BG,
+                                theme::TEXT_BODY,
+                            );
+                        },
+                    );
+
+                    // 4. Size
+                    ui.allocate_ui_with_layout(
+                        vec2(size_w, 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let size_str = self
+                                .prefix_stats
+                                .per_game_bytes
+                                .get(&game.game_id)
+                                .copied()
+                                .map(format_bytes)
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.label(
+                                RichText::new(size_str)
+                                    .size(theme::FONT_BODY)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        },
+                    );
+
+                    // 5. Actions: Favorite star + Inspect + Play (uniform 28px height)
+                    ui.allocate_ui_with_layout(
+                        vec2(actions_w, 54.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if widgets::primary_button(
+                                ui,
+                                Some(icons::PLAY),
+                                if is_running { "Running" } else { "Play" },
+                                Some(82.0),
+                                28.0,
                             )
-                            .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "v{} · {} · {} min",
-                                    game.file_version.as_deref().unwrap_or("1.0"),
-                                    game.runner_id,
-                                    game.playtime_seconds / 60
-                                ))
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::primary_button(
-                            ui,
-                            Some(icons::PLAY),
-                            if is_running { "Running" } else { "Play" },
-                            Some(86.0),
-                            28.0,
-                        )
-                        .clicked()
-                            && !is_running
-                        {
-                            self.send_cmd(BackendCommand::LaunchGame {
-                                game_id: game.game_id.clone(),
-                            });
-                        }
-                        if widgets::secondary_button(ui, None, "Inspect", Some(78.0), 28.0)
                             .clicked()
-                        {
-                            self.inspector_game_id = Some(game.game_id.clone());
-                            self.right_dock_open = true;
-                            self.send_cmd(BackendCommand::LoadGameDetails {
-                                game_id: game.game_id.clone(),
-                            });
-                        }
-                    });
+                                && !is_running
+                            {
+                                self.send_cmd(BackendCommand::LaunchGame {
+                                    game_id: game.game_id.clone(),
+                                });
+                            }
+                            if widgets::secondary_button(ui, None, "Inspect", Some(76.0), 28.0)
+                                .clicked()
+                            {
+                                self.inspector_game_id = Some(game.game_id.clone());
+                                self.right_dock_open = true;
+                                self.send_cmd(BackendCommand::LoadGameDetails {
+                                    game_id: game.game_id.clone(),
+                                });
+                            }
+                            let (star_rect, star_resp) =
+                                ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            let star_col = if is_fav {
+                                theme::ACCENT_PRIMARY_HOVER
+                            } else if star_resp.hovered() {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_MUTED
+                            };
+                            icons::paint_star_icon(
+                                ui.painter(),
+                                star_rect.center(),
+                                6.5,
+                                is_fav,
+                                star_col,
+                            );
+                            if star_resp
+                                .on_hover_text(if is_fav {
+                                    "Remove from Favorites"
+                                } else {
+                                    "Add to Favorites"
+                                })
+                                .clicked()
+                            {
+                                if is_fav {
+                                    self.favorites.remove(&game.game_id);
+                                } else {
+                                    self.favorites.insert(game.game_id.clone());
+                                }
+                            }
+                        },
+                    );
                 });
             });
     }
@@ -1272,7 +1551,7 @@ impl TelekinesisApp {
                                     .show(ui, |ui| {
                                     let col_w = ui.available_width();
                                     ui.label(
-                                        RichText::new("ACTIVE PIPELINE QUEUE")
+                                        RichText::new("Active Downloads")
                                             .size(11.0)
                                             .strong()
                                             .color(theme::TEXT_FAINT),
@@ -1303,7 +1582,7 @@ impl TelekinesisApp {
                                     {
                                         ui.add_space(14.0);
                                         ui.label(
-                                            RichText::new("DUAL-PROTON RUNNER MANAGER")
+                                            RichText::new("Proton Runners")
                                                 .size(11.0)
                                                 .strong()
                                                 .color(theme::TEXT_FAINT),
@@ -1321,7 +1600,7 @@ impl TelekinesisApp {
                                                 ui.vertical(|ui| {
                                                     ui.set_width((col_w - 36.0).max(200.0));
                                                     ui.label(
-                                                        RichText::new("Prefix Storage Deduplication")
+                                                        RichText::new("Prefix Storage")
                                                             .size(theme::FONT_SECTION)
                                                             .strong()
                                                             .color(theme::TEXT_SECTION),
@@ -1439,7 +1718,7 @@ impl TelekinesisApp {
                                             vec2(full_w, 52.0),
                                             theme::ACCENT_SECONDARY,
                                             theme::ACCENT_TELEMETRY,
-                                            "Download / Write & Unpack",
+                                            "Download & Unpack",
                                             &format!(
                                                 "{:.1} / {:.1} MB/s",
                                                 dl_vec.last().copied().unwrap_or(0.0),
@@ -1557,7 +1836,7 @@ impl TelekinesisApp {
                                     if widgets::toggle_switch(
                                         ui,
                                         &mut self.settings.seed_after_install,
-                                        "Seed After Install (optional, default OFF)",
+                                        "Seed After Install",
                                     )
                                     .clicked()
                                     {
@@ -1837,14 +2116,12 @@ impl TelekinesisApp {
 
     #[cfg(target_os = "linux")]
     fn render_runner_cards(&self, ui: &mut Ui, width: f32) {
-        for (kind, desc) in [
-            (
-                RunnerKind::GeProton,
-                "GE-Proton10-26 (Pinned Repack Installer Runner)",
-            ),
+        for (kind, title, role_subtitle) in [
+            (RunnerKind::GeProton, "GE-Proton10-26", "Installer runner"),
             (
                 RunnerKind::ProtonCachyOs,
-                "Proton-CachyOS (-slr-x86_64 Gameplay + FSR 4)",
+                "Proton-CachyOS",
+                "Gameplay runner",
             ),
         ] {
             let active = self
@@ -1860,43 +2137,72 @@ impl TelekinesisApp {
                 .corner_radius(theme::RADIUS_CARD)
                 .inner_margin(Margin::same(20))
                 .show(ui, |ui| {
-                    ui.set_width((width - 40.0).max(200.0));
+                    let inner_w = (width - 40.0).max(200.0);
+                    ui.set_width(inner_w);
+                    let btn_reserve = match kind {
+                        RunnerKind::GeProton => {
+                            if active.is_none() {
+                                130.0
+                            } else {
+                                16.0
+                            }
+                        }
+                        RunnerKind::ProtonCachyOs => {
+                            if has_prev {
+                                230.0
+                            } else {
+                                144.0
+                            }
+                        }
+                    };
+                    let text_w = (inner_w - btn_reserve).max(120.0);
+
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(
-                                    RichText::new(desc)
-                                        .size(theme::FONT_BODY)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                if active.is_some() {
-                                    let badge_label = if kind == RunnerKind::GeProton {
-                                        "Pinned · Ready"
-                                    } else {
-                                        "Ready"
-                                    };
-                                    widgets::status_pill(
-                                        ui,
-                                        badge_label,
-                                        theme::BADGE_OK_BG,
-                                        theme::BADGE_OK_FG,
+                        ui.allocate_ui_with_layout(
+                            vec2(text_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_max_width(text_w);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new(title)
+                                            .size(theme::FONT_BODY)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
                                     );
+                                    if active.is_some() {
+                                        let badge_label = if kind == RunnerKind::GeProton {
+                                            "Pinned · Ready"
+                                        } else {
+                                            "Ready"
+                                        };
+                                        widgets::status_pill(
+                                            ui,
+                                            badge_label,
+                                            theme::BADGE_OK_BG,
+                                            theme::BADGE_OK_FG,
+                                        );
+                                    }
+                                });
+                                let subtitle_text = active
+                                    .map(|r| {
+                                        format!("{role_subtitle} · {}", r.install_dir.display())
+                                    })
+                                    .unwrap_or_else(|| format!("{role_subtitle} · Not installed"));
+                                let sub_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&subtitle_text)
+                                            .size(theme::FONT_CAPTION)
+                                            .color(theme::TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                                if let Some(r) = active {
+                                    sub_resp.on_hover_text(r.install_dir.display().to_string());
                                 }
-                            });
-                            ui.label(
-                                RichText::new(
-                                    active
-                                        .map(|r| {
-                                            format!("{} · {}", r.version, r.install_dir.display())
-                                        })
-                                        .unwrap_or_else(|| "Not installed".to_string()),
-                                )
-                                .size(theme::FONT_CAPTION)
-                                .color(theme::TEXT_MUTED),
-                            );
-                        });
+                            },
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match kind {
                             RunnerKind::GeProton => {
                                 if active.is_none()
@@ -1954,6 +2260,10 @@ impl TelekinesisApp {
         let mut trigger_resolve: Option<String> = None;
         let mut trigger_install = false;
 
+        let screen_rect = ctx.content_rect();
+        let modal_w = (screen_rect.width() - 48.0).clamp(480.0, 900.0);
+        let modal_h = (screen_rect.height() - 48.0).clamp(360.0, 560.0);
+
         let offset_y = modal_backdrop_and_offset(ctx, "preflight_modal");
         egui::Window::new("Add Repack")
             .order(egui::Order::Foreground)
@@ -1961,15 +2271,16 @@ impl TelekinesisApp {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, offset_y))
-            .fixed_size(vec2(580.0, 500.0))
+            .fixed_size(vec2(modal_w, modal_h))
             .frame(
                 Frame::new()
                     .fill(theme::CARD_BG)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .corner_radius(theme::RADIUS_CARD)
-                    .inner_margin(Margin::same(20)),
+                    .inner_margin(Margin::same(24)),
             )
             .show(ctx, |ui| {
+                // Header row: title left, 28x28 close button flush top-right
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Install Repack")
@@ -1978,28 +2289,41 @@ impl TelekinesisApp {
                             .color(theme::TEXT_PRIMARY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::circle_caption_button(ui, icons::X, true, "Close").clicked() {
+                        if widgets::icon_button(ui, vec2(28.0, 28.0), false, "Close", icons::X)
+                            .clicked()
+                        {
                             keep_open = false;
                         }
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
+                // Top Source Bar: full-width TextEdit + two uniform 88x30 buttons (Browse, Resolve)
                 ui.horizontal(|ui| {
-                    ui.add(
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let input_w = (ui.available_width() - 88.0 * 2.0 - 16.0).max(160.0);
+                    ui.add_sized(
+                        vec2(input_w, 30.0),
                         egui::TextEdit::singleline(&mut modal.source_input)
                             .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
-                            .desired_width(340.0),
+                            .vertical_align(Align::Center)
+                            .margin(Margin::symmetric(10, 5)),
                     );
-                    if widgets::secondary_button(ui, Some(icons::FOLDER_OPEN), "Browse", None, 28.0)
-                        .clicked()
+                    if widgets::secondary_button(
+                        ui,
+                        Some(icons::FOLDER_OPEN),
+                        "Browse",
+                        Some(88.0),
+                        30.0,
+                    )
+                    .clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .add_filter("Torrent", &["torrent"])
                             .pick_file()
                     {
                         modal.source_input = path.to_string_lossy().to_string();
                     }
-                    if widgets::primary_button(ui, None, "Resolve", Some(84.0), 28.0).clicked()
+                    if widgets::primary_button(ui, None, "Resolve", Some(88.0), 30.0).clicked()
                         && !modal.source_input.trim().is_empty()
                     {
                         modal.resolving = true;
@@ -2021,50 +2345,8 @@ impl TelekinesisApp {
                 }
 
                 if let Some(resolved) = &modal.resolved {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     let has_warning = resolved.verification.has_warning();
-                    if has_warning {
-                        Frame::new()
-                            .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)))
-                            .corner_radius(theme::RADIUS_CONTROL)
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Unverified Repack Source")
-                                        .size(theme::FONT_SECTION)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("This package does not contain verified fitgirl-repacks.site origin metadata (or has non-standard files). Verify the source and file list before installing.")
-                                        .size(12.0)
-                                        .color(theme::TEXT_BODY),
-                                );
-                                for w in &resolved.verification.structure_warnings {
-                                    ui.label(
-                                        RichText::new(format!("• {w}"))
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(0xf0, 0xb8, 0xb0)),
-                                    );
-                                }
-                                for s in &resolved.verification.suspicious_files {
-                                    ui.label(
-                                        RichText::new(format!("• Suspicious file: {s}"))
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(0xf0, 0xb8, 0xb0)),
-                                    );
-                                }
-                                ui.add_space(6.0);
-                                widgets::checkbox(
-                                    ui,
-                                    &mut modal.unverified_acknowledged,
-                                    "I understand and want to install this package anyway",
-                                );
-                            });
-                        ui.add_space(10.0);
-                    }
                     let total_selected: u64 = modal
                         .files
                         .iter()
@@ -2077,157 +2359,368 @@ impl TelekinesisApp {
                         .map(|d| format_bytes(d.available_bytes))
                         .unwrap_or_else(|| "Unknown".to_string());
 
-                    ui.label(
-                        RichText::new(&resolved.title)
-                            .size(theme::FONT_SECTION)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "Selected download: {} · Target drive free: {}",
-                            format_bytes(total_selected),
-                            free_space
-                        ))
-                        .size(theme::FONT_CAPTION)
-                        .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(10.0);
+                    let footer_reserve = 46.0;
+                    let body_h = (ui.available_height() - footer_reserve).max(180.0);
+                    let body_w = ui.available_width();
+                    let left_w = (body_w * 0.52 - 8.0).max(260.0);
+                    let right_w = (body_w - left_w - 16.0).max(240.0);
 
-                    widgets::checkbox(
-                        ui,
-                        &mut modal.use_temp_staging,
-                        "Use Temporary Staging Directory (Auto-delete installer files after setup)",
-                    );
-                    #[cfg(target_os = "windows")]
-                    widgets::checkbox(
-                        ui,
-                        &mut modal.add_defender_exclusions,
-                        "Add Windows Defender Exclusions for Staging & Game Folder",
-                    );
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
 
-                    ui.horizontal(|ui| {
-                        ui.label("Staging:");
-                        ui.label(
-                            RichText::new(modal.staging_dir.to_string_lossy().as_ref())
-                                .color(theme::TEXT_MUTED),
+                        // Left Column (~52%): Configuration & Verification
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, body_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(left_w);
+                                ScrollArea::vertical()
+                                    .id_salt("pf_left_scroll")
+                                    .max_height(body_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&resolved.title)
+                                                    .size(theme::FONT_SECTION)
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Selected: {} · Target drive free: {}",
+                                                format_bytes(total_selected),
+                                                free_space
+                                            ))
+                                            .size(theme::FONT_CAPTION)
+                                            .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.add_space(10.0);
+
+                                        if has_warning {
+                                            Frame::new()
+                                                .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    Color32::from_rgb(0x96, 0x44, 0x3a),
+                                                ))
+                                                .corner_radius(theme::RADIUS_CONTROL)
+                                                .inner_margin(Margin::same(10))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new("Unverified Repack Source")
+                                                            .size(theme::FONT_SECTION)
+                                                            .strong()
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.add_space(3.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(
+                                                                "Missing core repack files or contains non-standard executables. Verify before installing.",
+                                                            )
+                                                            .size(11.5)
+                                                            .color(theme::TEXT_BODY),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    for w in &resolved.verification.structure_warnings {
+                                                        ui.label(
+                                                            RichText::new(format!("• {w}"))
+                                                                .size(11.5)
+                                                                .color(Color32::from_rgb(
+                                                                    0xf0, 0xb8, 0xb0,
+                                                                )),
+                                                        );
+                                                    }
+                                                    for s in &resolved.verification.suspicious_files {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "• Suspicious file: {s}"
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(Color32::from_rgb(
+                                                                0xf0, 0xb8, 0xb0,
+                                                            )),
+                                                        );
+                                                    }
+                                                    ui.add_space(4.0);
+                                                    widgets::checkbox(
+                                                        ui,
+                                                        &mut modal.unverified_acknowledged,
+                                                        "I understand and want to install anyway",
+                                                    );
+                                                });
+                                            ui.add_space(10.0);
+                                        }
+
+                                        widgets::checkbox(
+                                            ui,
+                                            &mut modal.use_temp_staging,
+                                            "Use Temporary Staging Directory (Auto-delete installer files after setup)",
+                                        );
+                                        #[cfg(target_os = "windows")]
+                                        widgets::checkbox(
+                                            ui,
+                                            &mut modal.add_defender_exclusions,
+                                            "Add Windows Defender Exclusions for Staging & Game Folder",
+                                        );
+                                        ui.add_space(8.0);
+
+                                        // Uniform Staging: and Install To: rows (74px label | truncated path | 76x28 Change)
+                                        let path_col_w = (left_w - 74.0 - 76.0 - 16.0).max(80.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.allocate_ui_with_layout(
+                                                vec2(74.0, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("Staging:")
+                                                            .color(theme::TEXT_BODY),
+                                                    );
+                                                },
+                                            );
+                                            ui.allocate_ui_with_layout(
+                                                vec2(path_col_w, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    let p = modal.staging_dir.to_string_lossy();
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(p.as_ref())
+                                                                .color(theme::TEXT_MUTED),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(p.as_ref());
+                                                },
+                                            );
+                                            if ui
+                                                .add_sized(
+                                                    [76.0, 28.0],
+                                                    egui::Button::new("Change"),
+                                                )
+                                                .clicked()
+                                                && let Some(dir) =
+                                                    rfd::FileDialog::new().pick_folder()
+                                            {
+                                                modal.staging_dir = dir;
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.allocate_ui_with_layout(
+                                                vec2(74.0, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("Install To:")
+                                                            .color(theme::TEXT_BODY),
+                                                    );
+                                                },
+                                            );
+                                            ui.allocate_ui_with_layout(
+                                                vec2(path_col_w, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    let p = modal.install_dir.to_string_lossy();
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(p.as_ref())
+                                                                .color(theme::TEXT_MUTED),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(p.as_ref());
+                                                },
+                                            );
+                                            if ui
+                                                .add_sized(
+                                                    [76.0, 28.0],
+                                                    egui::Button::new("Change"),
+                                                )
+                                                .clicked()
+                                                && let Some(dir) =
+                                                    rfd::FileDialog::new().pick_folder()
+                                            {
+                                                modal.install_dir = dir;
+                                            }
+                                        });
+                                        ui.add_space(8.0);
+
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.allocate_ui_with_layout(
+                                                vec2(74.0, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("RAM Limit:")
+                                                            .color(theme::TEXT_BODY),
+                                                    );
+                                                },
+                                            );
+                                            egui::ComboBox::from_id_salt("pf_ram_limit")
+                                                .selected_text(modal.ram_cap_mode.label())
+                                                .show_ui(ui, |ui| {
+                                                    for m in [
+                                                        RamCapMode::Auto,
+                                                        RamCapMode::Limit2Gb,
+                                                        RamCapMode::Limit4Gb,
+                                                        RamCapMode::Uncapped,
+                                                    ] {
+                                                        ui.selectable_value(
+                                                            &mut modal.ram_cap_mode,
+                                                            m,
+                                                            m.label(),
+                                                        );
+                                                    }
+                                                });
+                                        });
+                                    });
+                            },
                         );
-                        if widgets::secondary_button(ui, None, "Change", Some(76.0), 28.0).clicked()
-                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                        {
-                            modal.staging_dir = dir;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Install To:");
-                        ui.label(
-                            RichText::new(modal.install_dir.to_string_lossy().as_ref())
-                                .color(theme::TEXT_MUTED),
-                        );
-                        if widgets::secondary_button(ui, None, "Change", Some(76.0), 28.0).clicked()
-                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                        {
-                            modal.install_dir = dir;
-                        }
-                    });
 
-                    ui.horizontal(|ui| {
-                        ui.label("RAM Limit:");
-                        egui::ComboBox::from_id_salt("pf_ram_limit")
-                            .selected_text(modal.ram_cap_mode.label())
-                            .show_ui(ui, |ui| {
-                                for m in [
-                                    RamCapMode::Auto,
-                                    RamCapMode::Limit2Gb,
-                                    RamCapMode::Limit4Gb,
-                                    RamCapMode::Uncapped,
-                                ] {
-                                    ui.selectable_value(&mut modal.ram_cap_mode, m, m.label());
+                        // Right Column (~48%): Full-height bordered Repack File & Optional Pack Selector
+                        Frame::new()
+                            .fill(theme::INSET_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(theme::RADIUS_CONTROL)
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                let panel_inner_w = (right_w - 28.0).max(200.0);
+                                let panel_inner_h = (body_h - 28.0).max(140.0);
+                                ui.set_width(panel_inner_w);
+                                ui.set_height(panel_inner_h);
+
+                                let mut all_opt = modal
+                                    .files
+                                    .iter()
+                                    .filter(|f| !matches!(f.category, FitGirlFileCategory::CoreRequired))
+                                    .all(|f| f.selected);
+                                if widgets::checkbox(
+                                    ui,
+                                    &mut all_opt,
+                                    "Select All Languages & Optional Packs",
+                                )
+                                .clicked()
+                                {
+                                    for f in &mut modal.files {
+                                        if !matches!(f.category, FitGirlFileCategory::CoreRequired) {
+                                            f.selected = all_opt;
+                                        }
+                                    }
                                 }
+
+                                let langs: Vec<String> = modal
+                                    .files
+                                    .iter()
+                                    .filter(|f| f.selected)
+                                    .filter_map(|f| match &f.category {
+                                        FitGirlFileCategory::Language { label, .. } => {
+                                            Some(label.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                let lang_summary = if langs.is_empty() {
+                                    "Core only".to_string()
+                                } else {
+                                    format!("{} selected", langs.join(", "))
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{lang_summary} · {}",
+                                        format_bytes(total_selected)
+                                    ))
+                                    .size(theme::FONT_CAPTION)
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                let list_h = ui.available_height().max(80.0);
+                                ScrollArea::vertical()
+                                    .id_salt("pf_files_scroll")
+                                    .max_height(list_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.set_width(panel_inner_w);
+                                        for f in &mut modal.files {
+                                            let is_core = matches!(
+                                                f.category,
+                                                FitGirlFileCategory::CoreRequired
+                                            );
+                                            let display_name = match &f.category {
+                                                FitGirlFileCategory::Language { label, .. } => {
+                                                    format!("Language: {label}")
+                                                }
+                                                FitGirlFileCategory::Optional { label, .. } => {
+                                                    format!("Optional: {label}")
+                                                }
+                                                FitGirlFileCategory::CoreRequired => f
+                                                    .relative_path
+                                                    .rsplit(['/', '\\'])
+                                                    .next()
+                                                    .unwrap_or(&f.relative_path)
+                                                    .to_string(),
+                                            };
+                                            ui.horizontal(|ui| {
+                                                let size_str = format_bytes(f.size_bytes);
+                                                let name_w = (panel_inner_w - 76.0).max(90.0);
+                                                ui.allocate_ui(vec2(name_w, 22.0), |ui| {
+                                                    if is_core {
+                                                        let mut locked = true;
+                                                        ui.add_enabled_ui(false, |ui| {
+                                                            widgets::checkbox(
+                                                                ui,
+                                                                &mut locked,
+                                                                &display_name,
+                                                            );
+                                                        });
+                                                    } else {
+                                                        widgets::checkbox(
+                                                            ui,
+                                                            &mut f.selected,
+                                                            &display_name,
+                                                        );
+                                                    }
+                                                });
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(size_str)
+                                                                .size(theme::FONT_CAPTION)
+                                                                .color(theme::TEXT_MUTED),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    });
                             });
                     });
 
                     ui.add_space(8.0);
-                    let mut all_opt = modal
-                        .files
-                        .iter()
-                        .filter(|f| !matches!(f.category, FitGirlFileCategory::CoreRequired))
-                        .all(|f| f.selected);
-                    if widgets::checkbox(ui, &mut all_opt, "Select All Languages & Optional Packs")
-                        .clicked()
-                    {
-                        for f in &mut modal.files {
-                            if !matches!(f.category, FitGirlFileCategory::CoreRequired) {
-                                f.selected = all_opt;
-                            }
-                        }
-                    }
-
-                    let langs: Vec<String> = modal
-                        .files
-                        .iter()
-                        .filter(|f| f.selected)
-                        .filter_map(|f| match &f.category {
-                            FitGirlFileCategory::Language { label, .. } => Some(label.clone()),
-                            _ => None,
-                        })
-                        .collect();
-                    let lang_summary = if langs.is_empty() {
-                        "Core only".to_string()
-                    } else {
-                        format!("{} selected", langs.join(", "))
-                    };
-                    ui.label(
-                        RichText::new(format!("{lang_summary} · {}", format_bytes(total_selected)))
-                            .size(theme::FONT_CAPTION)
-                            .color(theme::TEXT_MUTED),
-                    );
-
-                    widgets::disclosure_row(ui, &mut modal.filter_files_open, "Filter files");
-                    if modal.filter_files_open {
-                        ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Languages")
-                                    .size(theme::FONT_SECTION)
-                                    .strong(),
-                            );
-                            for f in &mut modal.files {
-                                if let FitGirlFileCategory::Language { label, .. } = &f.category {
-                                    widgets::checkbox(
-                                        ui,
-                                        &mut f.selected,
-                                        &format!("{label} ({})", format_bytes(f.size_bytes)),
-                                    );
-                                }
-                            }
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Optional Content")
-                                    .size(theme::FONT_SECTION)
-                                    .strong(),
-                            );
-                            for f in &mut modal.files {
-                                if let FitGirlFileCategory::Optional { label, .. } = &f.category {
-                                    widgets::checkbox(
-                                        ui,
-                                        &mut f.selected,
-                                        &format!("{label} ({})", format_bytes(f.size_bytes)),
-                                    );
-                                }
-                            }
-                        });
-                    }
-
-                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     let can_install =
                         !resolved.verification.has_warning() || modal.unverified_acknowledged;
-                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_enabled_ui(can_install, |ui| {
                             if widgets::primary_button(
                                 ui,
                                 Some(icons::DOWNLOAD_SIMPLE),
                                 "Install",
-                                Some(124.0),
+                                Some(112.0),
                                 32.0,
                             )
                             .clicked()
@@ -2235,7 +2728,8 @@ impl TelekinesisApp {
                                 trigger_install = true;
                             }
                         });
-                        if widgets::secondary_button(ui, None, "Cancel", Some(88.0), 32.0).clicked()
+                        if widgets::secondary_button(ui, None, "Cancel", Some(96.0), 32.0)
+                            .clicked()
                         {
                             keep_open = false;
                         }

@@ -22,9 +22,7 @@ pub struct RepackVerificationReport {
 
 impl RepackVerificationReport {
     pub fn has_warning(&self) -> bool {
-        !self.origin_verified
-            || !self.structure_warnings.is_empty()
-            || !self.suspicious_files.is_empty()
+        !self.structure_warnings.is_empty() || !self.suspicious_files.is_empty()
     }
 }
 
@@ -116,8 +114,11 @@ pub fn verify_repack_metadata(
             has_setup = true;
         }
         if lower.ends_with("md5/fitgirl-bins.md5")
+            || lower.ends_with("md5/fitgirl.md5")
             || file_name == "fitgirl-bins.md5"
+            || file_name == "fitgirl.md5"
             || file_name == "quicksfv.exe"
+            || file_name == "verify bin files before installation.bat"
         {
             has_checksum = true;
         }
@@ -126,17 +127,20 @@ pub fn verify_repack_metadata(
             fg_bin_numbers.insert(num);
         }
 
+        let in_redist = lower.starts_with("_redist/") || lower.contains("/_redist/");
         let is_script = file_name.ends_with(".bat")
+            || file_name.ends_with(".cmd")
+            || file_name.ends_with(".ps1")
             || file_name.ends_with(".vbs")
-            || file_name.ends_with(".scr")
-            || file_name.ends_with(".ps1");
+            || file_name.ends_with(".scr");
         if is_script {
-            suspicious_files.push((*raw_path).to_string());
+            if file_name != "verify bin files before installation.bat" {
+                suspicious_files.push((*raw_path).to_string());
+            }
             continue;
         }
 
-        if file_name.ends_with(".exe") {
-            let in_redist = lower.starts_with("_redist/") || lower.contains("/_redist/");
+        if file_name.ends_with(".exe") || file_name.ends_with(".msi") {
             let is_known_exe = file_name == "setup.exe" || file_name == "quicksfv.exe";
             if !in_redist && !is_known_exe {
                 suspicious_files.push((*raw_path).to_string());

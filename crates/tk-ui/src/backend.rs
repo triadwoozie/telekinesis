@@ -254,6 +254,15 @@ pub enum UiEvent {
         game_id: String,
         status: DefenderStatus,
     },
+    AchievementsLoaded {
+        game_id: String,
+        achievements: Vec<tk_core::achievements::UnlockedAchievement>,
+    },
+    AchievementUnlocked {
+        game_id: String,
+        game_title: String,
+        achievement: tk_core::achievements::UnlockedAchievement,
+    },
     PrefixStatsLoaded(PrefixStats),
     TelemetryTick {
         download_mbps: f32,
@@ -1094,7 +1103,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     linuwux_so.as_deref(),
                                 );
                                 #[cfg(target_os = "windows")]
-                                let spawn_res: Result<(), String> =
+                                let spawn_res: Result<Option<std::process::Child>, String> =
                                     tk_platform::windows::process::spawn_win32_process(
                                         &PathBuf::from(&plan.program),
                                         &plan.args,
@@ -1103,43 +1112,165 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         false,
                                         false,
                                     )
-                                    .map(|_| ())
+                                    .map(|_| None)
                                     .map_err(|e| e.to_string());
                                 #[cfg(not(target_os = "windows"))]
-                                let spawn_res: Result<(), String> =
+                                let spawn_res: Result<Option<std::process::Child>, String> =
                                     std::process::Command::new(&plan.program)
                                         .args(&plan.args)
                                         .envs(plan.envs)
                                         .current_dir(&plan.working_dir)
                                         .spawn()
-                                        .map(|mut child| {
-                                            #[cfg(target_os = "linux")]
-                                            if game.linuwux_config.enabled
-                                                && game.linuwux_config.manage_dkms_module
-                                            {
-                                                tokio::task::spawn_blocking(move || {
-                                                    let _ = child.wait();
-                                                    let _ = run_pkexec_dkms_restore();
-                                                });
-                                            }
-                                        })
+                                        .map(Some)
                                         .map_err(|e| e.to_string());
                                 match spawn_res {
-                                    Ok(()) => {
+                                    Ok(mut child_opt) => {
                                         game.last_played_at = Some(unix_now());
-                                        let g = db.lock().await;
-                                        let _ = g.upsert_game(&game);
-                                        let _ = event_tx
-                                            .send(UiEvent::GamesUpdated(
-                                                g.list_games().unwrap_or_default(),
-                                            ))
-                                            .await;
+                                        {
+                                            let g = db.lock().await;
+                                            let _ = g.upsert_game(&game);
+                                            let _ = event_tx
+                                                .send(UiEvent::GamesUpdated(
+                                                    g.list_games().unwrap_or_default(),
+                                                ))
+                                                .await;
+                                        }
                                         let _ = event_tx
                                             .send(UiEvent::Toast(format!(
                                                 "Launched {}",
                                                 game.title
                                             )))
                                             .await;
+
+                                        let db_mon = Arc::clone(&db);
+                                        let tx_mon = event_tx.clone();
+                                        let ctx_mon = ctx.clone();
+                                        let game_mon = game.clone();
+                                        tokio::spawn(async move {
+                                            let mut sys_opt = sysinfo::System::new().ok();
+                                            let mut last_checkpoint = std::time::Instant::now();
+                                            let mut last_ach_scan = std::time::Instant::now();
+                                            let mut child_alive = child_opt.is_some();
+
+                                            loop {
+                                                tokio::time::sleep(Duration::from_secs(2)).await;
+
+                                                if let Some(ch) = child_opt.as_mut() {
+                                                    match ch.try_wait() {
+                                                        Ok(Some(_)) | Err(_) => {
+                                                            child_alive = false;
+                                                            child_opt = None;
+                                                        }
+                                                        Ok(None) => child_alive = true,
+                                                    }
+                                                }
+
+                                                let proc_alive = sys_opt
+                                                    .as_mut()
+                                                    .map(|sys| {
+                                                        !tk_platform::telemetry::detect_running_game_ids(
+                                                            sys,
+                                                            std::slice::from_ref(&game_mon),
+                                                        )
+                                                        .is_empty()
+                                                    })
+                                                    .unwrap_or(false);
+
+                                                if last_ach_scan.elapsed() >= Duration::from_secs(5) {
+                                                    last_ach_scan = std::time::Instant::now();
+                                                    let parsed = tk_core::achievements::scan_game_achievements(&game_mon);
+                                                    if !parsed.is_empty() {
+                                                        let g = db_mon.lock().await;
+                                                        if let Ok(newly) = g.upsert_achievements(&game_mon.game_id, &parsed)
+                                                            && !newly.is_empty()
+                                                        {
+                                                            let all = g.list_achievements(&game_mon.game_id).unwrap_or_default();
+                                                            drop(g);
+                                                            for ach in newly {
+                                                                let _ = tx_mon
+                                                                    .send(UiEvent::AchievementUnlocked {
+                                                                        game_id: game_mon.game_id.clone(),
+                                                                        game_title: game_mon.title.clone(),
+                                                                        achievement: ach,
+                                                                    })
+                                                                    .await;
+                                                            }
+                                                            let _ = tx_mon
+                                                                .send(UiEvent::AchievementsLoaded {
+                                                                    game_id: game_mon.game_id.clone(),
+                                                                    achievements: all,
+                                                                })
+                                                                .await;
+                                                            ctx_mon.request_repaint();
+                                                        }
+                                                    }
+                                                }
+
+                                                if last_checkpoint.elapsed() >= Duration::from_secs(60) {
+                                                    let delta = last_checkpoint.elapsed().as_secs();
+                                                    last_checkpoint = std::time::Instant::now();
+                                                    let g = db_mon.lock().await;
+                                                    let _ = g.record_playtime_delta(
+                                                        &game_mon.game_id,
+                                                        delta,
+                                                        Some(unix_now()),
+                                                    );
+                                                    let games = g.list_games().unwrap_or_default();
+                                                    drop(g);
+                                                    let _ = tx_mon.send(UiEvent::GamesUpdated(games)).await;
+                                                    ctx_mon.request_repaint();
+                                                }
+
+                                                if !child_alive && !proc_alive {
+                                                    break;
+                                                }
+                                            }
+
+                                            #[cfg(target_os = "linux")]
+                                            if game_mon.linuwux_config.enabled
+                                                && game_mon.linuwux_config.manage_dkms_module
+                                            {
+                                                let _ = run_pkexec_dkms_restore();
+                                            }
+
+                                            let remaining = last_checkpoint.elapsed().as_secs();
+                                            let parsed = tk_core::achievements::scan_game_achievements(&game_mon);
+                                            let g = db_mon.lock().await;
+                                            if remaining > 0 {
+                                                let _ = g.record_playtime_delta(
+                                                    &game_mon.game_id,
+                                                    remaining,
+                                                    Some(unix_now()),
+                                                );
+                                            }
+                                            let newly = if !parsed.is_empty() {
+                                                g.upsert_achievements(&game_mon.game_id, &parsed)
+                                                    .unwrap_or_default()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            let all_ach = g.list_achievements(&game_mon.game_id).unwrap_or_default();
+                                            let games = g.list_games().unwrap_or_default();
+                                            drop(g);
+
+                                            for ach in newly {
+                                                let _ = tx_mon
+                                                    .send(UiEvent::AchievementUnlocked {
+                                                        game_id: game_mon.game_id.clone(),
+                                                        game_title: game_mon.title.clone(),
+                                                        achievement: ach,
+                                                    })
+                                                    .await;
+                                            }
+                                            let _ = tx_mon
+                                                .send(UiEvent::AchievementsLoaded {
+                                                    game_id: game_mon.game_id.clone(),
+                                                    achievements: all_ach,
+                                                })
+                                                .await;
+                                            let _ = tx_mon.send(UiEvent::GamesUpdated(games)).await;
+                                            ctx_mon.request_repaint();
+                                        });
                                     }
                                     Err(e) => {
                                         let _ = event_tx
@@ -1162,16 +1293,32 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             ctx.request_repaint();
                         }
                         BackendCommand::LoadGameDetails { game_id } => {
-                            let g = db.lock().await;
-                            let deps = g.list_dependencies(&game_id).unwrap_or_default();
-                            let snaps = g.list_snapshots(&game_id).unwrap_or_default();
-                            let install_dir = g
-                                .list_games()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .find(|gm| gm.game_id == game_id)
-                                .map(|gm| gm.install_dir);
-                            drop(g);
+                            let (deps, snaps, game_opt) = {
+                                let g = db.lock().await;
+                                let deps = g.list_dependencies(&game_id).unwrap_or_default();
+                                let snaps = g.list_snapshots(&game_id).unwrap_or_default();
+                                let game_opt = g
+                                    .list_games()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|gm| gm.game_id == game_id);
+                                (deps, snaps, game_opt)
+                            };
+                            if let Some(ref gm) = game_opt {
+                                let parsed = tk_core::achievements::scan_game_achievements(gm);
+                                let g = db.lock().await;
+                                if !parsed.is_empty() {
+                                    let _ = g.upsert_achievements(&game_id, &parsed);
+                                }
+                                let achievements = g.list_achievements(&game_id).unwrap_or_default();
+                                drop(g);
+                                let _ = event_tx
+                                    .send(UiEvent::AchievementsLoaded {
+                                        game_id: game_id.clone(),
+                                        achievements,
+                                    })
+                                    .await;
+                            }
                             let _ = event_tx
                                 .send(UiEvent::DependenciesLoaded {
                                     game_id: game_id.clone(),
@@ -1184,8 +1331,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     snaps,
                                 })
                                 .await;
-                            if let Some(dir) = install_dir {
-                                let status = check_defender_status(&dir);
+                            if let Some(gm) = game_opt {
+                                let status = check_defender_status(&gm.install_dir);
                                 let _ = event_tx
                                     .send(UiEvent::DefenderLoaded { game_id, status })
                                     .await;

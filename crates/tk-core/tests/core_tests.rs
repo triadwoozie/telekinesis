@@ -699,11 +699,23 @@ fn repack_verification_checks_fitgirl_origin_and_structure() {
     assert!(ok_report.origin_verified);
     assert!(!ok_report.has_warning());
 
-    // Missing origin attribution
+    // Magnet-converted .torrent without comment metadata passes when core FitGirl files & allowlisted scripts match
     let no_origin = RepackOriginMetadata::default();
-    let warn_report = verify_repack_metadata(&no_origin, &valid_files);
-    assert!(!warn_report.origin_verified);
-    assert!(warn_report.has_warning());
+    let magnet_files = [
+        "Elden Ring [FitGirl Repack]/setup.exe",
+        "Elden Ring [FitGirl Repack]/fg-01.bin",
+        "Elden Ring [FitGirl Repack]/fg-02.bin",
+        "Elden Ring [FitGirl Repack]/Verify bin files before installation.bat",
+        "Elden Ring [FitGirl Repack]/QuickSFV.exe",
+        "Elden Ring [FitGirl Repack]/QuickSFV.ini",
+        "Elden Ring [FitGirl Repack]/MD5/fitgirl.md5",
+        "Elden Ring [FitGirl Repack]/_Redist/vcredist_x64.exe",
+    ];
+    let magnet_report = verify_repack_metadata(&no_origin, &magnet_files);
+    assert!(!magnet_report.origin_verified);
+    assert!(magnet_report.suspicious_files.is_empty());
+    assert!(magnet_report.structure_warnings.is_empty());
+    assert!(!magnet_report.has_warning());
 
     // Unexpected script and non-contiguous volume
     let bad_files = [
@@ -745,4 +757,92 @@ fn repack_verification_checks_fitgirl_origin_and_structure() {
         Some("https://fitgirl-repacks.site/fg")
     );
     assert_eq!(b_meta.source.as_deref(), Some("fitgirl-repacks.site"));
+}
+
+#[test]
+fn playtime_formatting_accumulation_and_achievement_parsers_work() {
+    use tk_core::achievements::{parse_achievements_ini, parse_achievements_json};
+    use tk_core::{Database, GameEntry, GamePlatform, InstallOrigin, format_playtime};
+
+    assert_eq!(format_playtime(0), "0m");
+    assert_eq!(format_playtime(2700), "45m");
+    assert_eq!(format_playtime(22680), "6h 18m");
+    assert_eq!(format_playtime(7588 * 60), "126h 28m");
+
+    let json = r#"{
+        "ACH_FIRST_BLOOD": { "earned": true, "earned_time": 1700000000, "displayName": "First Blood", "description": "Defeat your first foe" },
+        "ACH_LOCKED": { "earned": false, "earned_time": 0 }
+    }"#;
+    let parsed_json = parse_achievements_json(json, "goldberg");
+    assert_eq!(parsed_json.len(), 1);
+    assert_eq!(parsed_json[0].achievement_key, "ACH_FIRST_BLOOD");
+    assert_eq!(parsed_json[0].display_name, "First Blood");
+    assert_eq!(
+        parsed_json[0].description.as_deref(),
+        Some("Defeat your first foe")
+    );
+
+    let ini = r#"
+[SteamAchievements]
+Count=2
+[ACH_CODEX_WIN]
+Achieved=1
+UnlockTime=1700000500
+[ACH_CODEX_LOCKED]
+Achieved=0
+"#;
+    let parsed_ini = parse_achievements_ini(ini, "steam_emu");
+    assert_eq!(parsed_ini.len(), 1);
+    assert_eq!(parsed_ini[0].achievement_key, "ACH_CODEX_WIN");
+    assert_eq!(parsed_ini[0].display_name, "ACH_CODEX_WIN");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("tk.db")).unwrap();
+    let game = GameEntry {
+        game_id: "g-ach".to_string(),
+        title: "Test Game".to_string(),
+        exe_path: tmp.path().join("game.exe"),
+        install_dir: tmp.path().to_path_buf(),
+        prefix_path: tmp.path().to_path_buf(),
+        steam_app_id: Some(12345),
+        cover_path: None,
+        hero_path: None,
+        runner_id: "Proton-CachyOS".to_string(),
+        fsr4_mode: tk_core::Fsr4Mode::Off,
+        fsr4_indicator: false,
+        mlfg_upgrade: false,
+        gamescope_enabled: false,
+        gamescope_args: String::new(),
+        mangohud_enabled: false,
+        mangohud_config: String::new(),
+        playtime_seconds: 60,
+        last_played_at: None,
+        file_version: None,
+        is_running: false,
+        platform: GamePlatform::WindowsProton,
+        launch_args: String::new(),
+        env_vars: Vec::new(),
+        gamemode_enabled: false,
+        ld_preload: None,
+        ld_library_path: None,
+        lutris_slug: None,
+        linuwux_config: Default::default(),
+        install_origin: InstallOrigin::Managed,
+        created_prefix_path: None,
+        created_shortcut_path: None,
+        staging_path: None,
+    };
+    db.upsert_game(&game).unwrap();
+    let total = db
+        .record_playtime_delta("g-ach", 120, Some(1700001000))
+        .unwrap();
+    assert_eq!(total, 180);
+
+    let newly = db.upsert_achievements("g-ach", &parsed_json).unwrap();
+    assert_eq!(newly.len(), 1);
+    let newly_again = db.upsert_achievements("g-ach", &parsed_json).unwrap();
+    assert!(newly_again.is_empty());
+    let listed = db.list_achievements("g-ach").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].display_name, "First Blood");
 }

@@ -95,11 +95,12 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
         ui.add(
             Label::new(
                 RichText::new(format!(
-                    "v{} · AppID {}",
+                    "v{} · AppID {} · {}",
                     game.file_version.as_deref().unwrap_or("1.0"),
                     game.steam_app_id
                         .map(|id| id.to_string())
-                        .unwrap_or_else(|| "Local".to_string())
+                        .unwrap_or_else(|| "Local".to_string()),
+                    tk_core::format_playtime(game.playtime_seconds)
                 ))
                 .size(theme::FONT_CAPTION)
                 .color(theme::TEXT_MUTED),

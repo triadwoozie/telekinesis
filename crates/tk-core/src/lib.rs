@@ -1,3 +1,4 @@
+pub mod achievements;
 pub mod classifier;
 pub mod cleanup;
 pub mod db;
