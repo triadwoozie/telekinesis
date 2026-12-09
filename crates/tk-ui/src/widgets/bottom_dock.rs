@@ -117,7 +117,11 @@ pub enum BottomDockAction {
     Cancel(String),
 }
 
-pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> BottomDockAction {
+pub fn render_bottom_dock(
+    ctx: &egui::Context,
+    active_jobs: &[&InstallJob],
+    inspector_width: f32,
+) -> BottomDockAction {
     let has_active = !active_jobs.is_empty();
     let dock_t = ctx.animate_bool_with_time(egui::Id::new("bottom_install_dock"), has_active, 0.16);
     if dock_t <= 0.01 || active_jobs.is_empty() {
@@ -125,15 +129,24 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
     }
 
     let job = active_jobs[0];
+    if job.stage != InstallStage::Paused && !job.stage.is_terminal() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(450));
+    }
     let queued_extra = active_jobs.len().saturating_sub(1);
     let step = step_info_for_stage(job.stage);
     let elapsed = ctx.input(|i| i.time);
     let mut action = BottomDockAction::None;
 
     let win_rect = ctx.content_rect();
-    let card_w = (win_rect.width() - 48.0).clamp(340.0, 640.0);
+    let central_w = (win_rect.width() - inspector_width).max(360.0);
+    let card_w = (central_w - 32.0)
+        .clamp(460.0, 820.0)
+        .min((central_w - 16.0).max(320.0));
     let slide_offset = 16.0 * (1.0 - dock_t);
-    let anchor_pos = pos2(win_rect.center().x, win_rect.max.y - 16.0 + slide_offset);
+    let anchor_pos = pos2(
+        win_rect.min.x + central_w * 0.5,
+        win_rect.max.y - 16.0 + slide_offset,
+    );
 
     egui::Area::new(egui::Id::new("bottom_dock_area"))
         .order(egui::Order::Foreground)
@@ -215,9 +228,9 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                     ui.set_width(right_col.width());
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Top Row: Title + optional +N queued on left; Step X/4 pill + Pause/Resume + Cancel on right
+                    // Top Row (26px): Title + optional +N queued left-aligned right of spoon; Step X/4 + Pause + Cancel on right
                     let (row1_rect, _) =
-                        ui.allocate_exact_size(vec2(right_col.width(), 24.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(right_col.width(), 26.0), Sense::hover());
                     let step_label = format!("Step {}/4 · {}", step.step_index, step.label);
                     let step_galley = ui.painter().layout_no_wrap(
                         step_label.clone(),
@@ -233,29 +246,40 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                         pos2(row1_rect.min.x + title_max_w, row1_rect.max.y),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(title_area), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let max_t = if queued_extra > 0 {
-                                (title_max_w - 72.0).max(60.0)
-                            } else {
-                                title_max_w
-                            };
-                            ui.set_max_width(title_max_w);
-                            ui.add_sized(
-                                vec2(max_t, 22.0),
-                                Label::new(
-                                    RichText::new(&job.title)
-                                        .size(15.5)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                )
-                                .truncate(),
-                            );
-                            if queued_extra > 0 {
-                                let q_text = format!("+{queued_extra} queued");
-                                ui.label(RichText::new(q_text).size(11.0).color(theme::TEXT_MUTED));
-                            }
-                        });
+                        ui.allocate_ui_with_layout(
+                            vec2(title_max_w, 26.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let max_t = if queued_extra > 0 {
+                                    (title_max_w - 72.0).max(60.0)
+                                } else {
+                                    title_max_w
+                                };
+                                ui.set_max_width(title_max_w);
+                                ui.allocate_ui_with_layout(
+                                    vec2(max_t, 26.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(&job.title)
+                                                    .size(15.5)
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                if queued_extra > 0 {
+                                    let q_text = format!("+{queued_extra} queued");
+                                    ui.label(
+                                        RichText::new(q_text).size(11.0).color(theme::TEXT_MUTED),
+                                    );
+                                }
+                            },
+                        );
                     });
 
                     let cancel_rect = Rect::from_center_size(
@@ -457,7 +481,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                                 let galley =
                                     ui.painter().layout_no_wrap((*label).to_string(), font, fg);
                                 let icon_w = if idx <= step.step_index { 12.0 } else { 0.0 };
-                                let w = galley.size().x + icon_w + 16.0;
+                                let w = galley.size().x + icon_w + 14.0;
                                 total_pills_w += w;
                                 pill_specs.push((idx, galley, fg, w));
                             }
@@ -496,7 +520,7 @@ pub fn render_bottom_dock(ctx: &egui::Context, active_jobs: &[&InstallJob]) -> B
                                             Stroke::new(1.0_f32, border),
                                             StrokeKind::Inside,
                                         );
-                                        let mut text_x = p_rect.min.x + 8.0;
+                                        let mut text_x = p_rect.min.x + 7.0;
                                         if idx < step.step_index {
                                             let cy = p_rect.center().y;
                                             let cx = p_rect.min.x + 12.0;

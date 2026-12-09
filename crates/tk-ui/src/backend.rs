@@ -644,9 +644,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             }
                         }
 
-                        let has_active_job = {
+                        let (has_active_job, live_dl_mbps) = {
                             let guard = db_tel.lock().await;
-                            guard.list_jobs().unwrap_or_default().iter().any(|j| {
+                            let jobs = guard.list_jobs().unwrap_or_default();
+                            let active = jobs.iter().any(|j| {
                                 matches!(
                                     j.stage,
                                     InstallStage::Pending
@@ -657,7 +658,13 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         | InstallStage::InstallingDependencies
                                         | InstallStage::FinalizingLibrary
                                 )
-                            })
+                            });
+                            let dl: f32 = jobs
+                                .iter()
+                                .filter(|j| j.stage == InstallStage::Downloading)
+                                .map(|j| j.download_mbps)
+                                .sum();
+                            (active, dl)
                         };
                         awake_guard.set_active(settings_now.keep_screen_awake && has_active_job);
 
@@ -668,7 +675,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
 
                         let _ = tx_tel
                             .send(UiEvent::TelemetryTick {
-                                download_mbps: 0.0,
+                                download_mbps: live_dl_mbps,
                                 write_mbps: 0.0,
                                 upload_mbps: 0.0,
                                 total_ram_mb,
@@ -3310,6 +3317,9 @@ async fn run_install_pipeline(
                 let mut manifest_entries: Option<Vec<(String, String)>> = None;
                 let mut md5_tasks: Vec<tokio::task::JoinHandle<Result<(String, bool), String>>> =
                     Vec::new();
+                let mut last_sample_time = std::time::Instant::now();
+                let mut last_progress_bytes: u64 = 0;
+                let mut ema_dl_mbps: f32 = 0.0;
 
                 loop {
                     if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3318,14 +3328,34 @@ async fn run_install_pipeline(
                         return;
                     }
                     let tel = TorrentEngine::read_telemetry(&handle);
+                    let elapsed_secs = last_sample_time.elapsed().as_secs_f64();
+                    if elapsed_secs >= 0.2 {
+                        let delta_bytes = tel.downloaded_bytes.saturating_sub(last_progress_bytes);
+                        let fallback_mbps =
+                            (delta_bytes as f64 / elapsed_secs / (1024.0 * 1024.0)) as f32;
+                        let raw_mbps = if tel.download_mbps > 0.01 {
+                            tel.download_mbps
+                        } else if delta_bytes > 0 {
+                            fallback_mbps
+                        } else {
+                            0.0
+                        };
+                        ema_dl_mbps = if ema_dl_mbps <= 0.01 {
+                            raw_mbps
+                        } else {
+                            ema_dl_mbps * 0.65 + raw_mbps * 0.35
+                        };
+                        last_sample_time = std::time::Instant::now();
+                        last_progress_bytes = tel.downloaded_bytes;
+                    }
                     job.progress = tel.progress * 0.65;
                     job.downloaded_bytes = tel.downloaded_bytes;
                     job.total_bytes = tel.total_bytes;
-                    job.download_mbps = tel.download_mbps;
+                    job.download_mbps = ema_dl_mbps;
                     job.status_text = format!(
                         "Downloading ({:.1}%) · {:.1} MB/s",
                         tel.progress * 100.0,
-                        tel.download_mbps
+                        ema_dl_mbps
                     );
 
                     // Incremental per-file MD5 check as individual files hit 100%

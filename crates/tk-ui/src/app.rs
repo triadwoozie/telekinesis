@@ -3341,7 +3341,12 @@ impl eframe::App for TelekinesisApp {
         self.render_umip_modal(&ctx);
 
         let active = active_jobs(&self.jobs);
-        match widgets::bottom_dock::render_bottom_dock(&ctx, &active) {
+        let inspector_w = if self.right_dock_open && self.nav.current() == NavRoute::Library {
+            340.0
+        } else {
+            0.0
+        };
+        match widgets::bottom_dock::render_bottom_dock(&ctx, &active, inspector_w) {
             widgets::bottom_dock::BottomDockAction::None => {}
             widgets::bottom_dock::BottomDockAction::OpenDownloads => {
                 self.nav.push(NavRoute::Downloads);
@@ -3468,6 +3473,10 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     let mut cancel_clicked = false;
     let elapsed = ui.ctx().input(|i| i.time);
     let is_active = !job.stage.is_terminal() && job.stage != InstallStage::Paused;
+    if is_active {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(450));
+    }
 
     let (rect, _) = ui.allocate_exact_size(vec2(width, cover_h), Sense::hover());
     let p = ui.painter();
@@ -3565,23 +3574,28 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
             )
             .truncate(),
         );
-        ui.add_space(6.0);
-        let (bar_rect, _) =
-            ui.allocate_exact_size(vec2(footer_rect.width(), bar_h), Sense::hover());
-        ui.painter().rect_filled(
-            bar_rect,
-            CornerRadius::same(3),
-            Color32::from_rgb(0x16, 0x17, 0x1a),
-        );
-        let fill_w = bar_rect.width() * job.progress.clamp(0.0, 1.0);
-        if fill_w > 0.5 {
-            ui.painter().rect_filled(
-                Rect::from_min_size(bar_rect.min, vec2(fill_w.max(5.0), bar_h)),
-                CornerRadius::same(3),
-                Color32::from_rgb(0xc9, 0x9a, 0x26),
-            );
-        }
     });
+    let bar_y = footer_rect.max.y - bar_h;
+    let bar_rect = Rect::from_min_max(
+        pos2(rect.left() + 12.0, bar_y),
+        pos2(rect.right() - 12.0, bar_y + bar_h),
+    );
+    ui.painter().rect_filled(
+        bar_rect,
+        CornerRadius::same(3),
+        Color32::from_rgb(0x16, 0x17, 0x1a),
+    );
+    let fill_w = (bar_rect.width() * job.progress.clamp(0.0, 1.0)).min(bar_rect.width());
+    if fill_w > 0.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                bar_rect.min,
+                vec2(fill_w.max(5.0).min(bar_rect.width()), bar_h),
+            ),
+            CornerRadius::same(3),
+            Color32::from_rgb(0xc9, 0x9a, 0x26),
+        );
+    }
 
     cancel_clicked
 }

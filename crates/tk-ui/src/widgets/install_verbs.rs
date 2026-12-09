@@ -69,6 +69,18 @@ pub fn format_install_verb_animated(
     }
 }
 
+/// Convenience helper for UI widgets that also schedules a 450 ms repaint when active
+/// so ping-pong dots (`"."` -> `".."` -> `"..."` -> `".."`) animate continuously.
+#[allow(dead_code)]
+pub fn format_install_verb_ui(ui: &eframe::egui::Ui, stage: InstallStage, active: bool) -> String {
+    let elapsed = ui.input(|i| i.time);
+    if active {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(450));
+    }
+    format_install_verb_animated(stage, elapsed, active)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
