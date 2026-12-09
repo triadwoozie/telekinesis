@@ -1121,8 +1121,8 @@ fn steam_library_vdf_acf_and_appid_parsing_works() {
         "path" "{}"
     }}
 }}"#,
-        root.display(),
-        extra.display()
+        root.to_string_lossy().replace('\\', "\\\\"),
+        extra.to_string_lossy().replace('\\', "\\\\")
     );
     let parsed_libs = parse_library_folders_vdf(&vdf);
     assert_eq!(parsed_libs, vec![root.clone(), extra.clone()]);

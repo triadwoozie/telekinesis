@@ -74,6 +74,13 @@ pub fn cleanup_old_update_artifacts() -> Result<(), PlatformError> {
 }
 
 fn current_exe() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let p = PathBuf::from(appimage);
+        if p.is_file() {
+            return Ok(p.canonicalize().unwrap_or(p));
+        }
+    }
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "linux")]
     let exe = exe.canonicalize()?;
