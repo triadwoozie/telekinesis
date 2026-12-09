@@ -2,15 +2,22 @@ use crate::error::PlatformError;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, ERROR_SHARING_VIOLATION, GetLastError, HANDLE, S_FALSE, S_OK,
+};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetCurrentProcess,
+    GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 
 fn to_wide_null(s: &OsStr) -> Vec<u16> {
@@ -131,15 +138,83 @@ pub fn spawn_win32_process(
     }
 }
 
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+impl ComStaGuard {
+    fn init() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self {
+            should_uninit: hr == S_OK || hr == S_FALSE,
+        }
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn is_current_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
 /// Launches `program` (such as FitGirl / Inno Setup `setup.exe`) with Windows UAC elevation
 /// via `ShellExecuteExW` (`lpVerb = "runas"`, `SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC`),
-/// waits for completion, closes `hProcess`, and returns an error on UAC cancellation or
-/// non-zero exit code.
+/// or directly via `CreateProcessW` if the current process is already elevated, waits for
+/// completion, closes `hProcess`, and returns an error on UAC cancellation or non-zero exit code.
 pub fn run_elevated_setup_and_wait(
     program: &Path,
     args: &[String],
     working_dir: &Path,
 ) -> Result<(), PlatformError> {
+    const MAX_ATTEMPTS: usize = 6;
+    let _com_guard = ComStaGuard::init();
+
+    if is_current_process_elevated() {
+        for attempt in 0..MAX_ATTEMPTS {
+            match spawn_win32_process(program, args, working_dir, &[], true, true) {
+                Ok(_) => return Ok(()),
+                Err(err) if attempt + 1 < MAX_ATTEMPTS => {
+                    let is_sharing_violation = unsafe { GetLastError() } == ERROR_SHARING_VIOLATION
+                        || matches!(
+                            &err,
+                            PlatformError::CommandFailed(m)
+                                if m.contains("0x80070020") || m.contains("os error 32")
+                        );
+                    if is_sharing_violation {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!("elevated direct spawn loop always returns");
+    }
+
     let verb_wide = to_wide_null(OsStr::new("runas"));
     let file_wide = to_wide_null(program.as_os_str());
     let params_str: String = args
@@ -150,52 +225,61 @@ pub fn run_elevated_setup_and_wait(
     let params_wide = to_wide_null(OsStr::new(&params_str));
     let dir_wide = to_wide_null(working_dir.as_os_str());
 
-    let mut sei = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: PCWSTR(verb_wide.as_ptr()),
-        lpFile: PCWSTR(file_wide.as_ptr()),
-        lpParameters: if args.is_empty() {
-            PCWSTR::null()
-        } else {
-            PCWSTR(params_wide.as_ptr())
-        },
-        lpDirectory: PCWSTR(dir_wide.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
+    for attempt in 0..MAX_ATTEMPTS {
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: PCWSTR(verb_wide.as_ptr()),
+            lpFile: PCWSTR(file_wide.as_ptr()),
+            lpParameters: if args.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(params_wide.as_ptr())
+            },
+            lpDirectory: PCWSTR(dir_wide.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
 
-    unsafe {
-        if let Err(err) = ShellExecuteExW(&mut sei) {
-            let last_err = GetLastError();
-            if last_err == ERROR_CANCELLED {
+        unsafe {
+            if let Err(err) = ShellExecuteExW(&mut sei) {
+                let last_err = GetLastError();
+                if last_err == ERROR_CANCELLED {
+                    return Err(PlatformError::CommandFailed(
+                        "UAC elevation was cancelled by the user".to_string(),
+                    ));
+                }
+                let is_sharing_violation =
+                    last_err == ERROR_SHARING_VIOLATION || err.code().0 as u32 == 0x8007_0020;
+                if is_sharing_violation && attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    continue;
+                }
+                return Err(PlatformError::CommandFailed(format!(
+                    "ShellExecuteExW failed: {err}"
+                )));
+            }
+
+            if sei.hProcess.is_invalid() {
                 return Err(PlatformError::CommandFailed(
-                    "UAC elevation was cancelled by the user".to_string(),
+                    "ShellExecuteExW succeeded without returning a process handle".to_string(),
                 ));
             }
-            return Err(PlatformError::CommandFailed(format!(
-                "ShellExecuteExW failed: {err}"
-            )));
-        }
 
-        if sei.hProcess.is_invalid() {
-            return Err(PlatformError::CommandFailed(
-                "ShellExecuteExW succeeded without returning a process handle".to_string(),
-            ));
-        }
+            WaitForSingleObject(sei.hProcess, INFINITE);
+            let mut exit_code = 0u32;
+            let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            let _ = CloseHandle(sei.hProcess);
 
-        WaitForSingleObject(sei.hProcess, INFINITE);
-        let mut exit_code = 0u32;
-        let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
-        let _ = CloseHandle(sei.hProcess);
-
-        if exit_code != 0 {
-            return Err(PlatformError::CommandFailed(format!(
-                "{} exited with code {exit_code}",
-                program.display()
-            )));
+            if exit_code != 0 {
+                return Err(PlatformError::CommandFailed(format!(
+                    "{} exited with code {exit_code}",
+                    program.display()
+                )));
+            }
+            return Ok(());
         }
     }
 
-    Ok(())
+    unreachable!("run_elevated_setup_and_wait loop always returns")
 }

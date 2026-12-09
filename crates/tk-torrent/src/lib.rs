@@ -207,6 +207,10 @@ impl TorrentEngine {
         self.session
             .delete(TorrentIdOrHash::Id(id), delete_files)
             .await?;
+        // On Windows, librqbit may still be closing file handles asynchronously;
+        // yield briefly so OS handles are released before setup.exe or cleanup runs.
+        #[cfg(target_os = "windows")]
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         Ok(())
     }
 

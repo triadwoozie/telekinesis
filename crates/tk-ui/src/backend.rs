@@ -1091,7 +1091,14 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 if let Some(ref pfx) = job.created_prefix_path {
                                     let _ = safe_delete_managed_dir(pfx, &roots);
                                 }
-                                cleanup_job_staging_and_torrents(&job, &paths, &settings);
+                                cleanup_job_staging_and_torrents(
+                                    &job,
+                                    &paths,
+                                    &settings,
+                                    &active_torrents,
+                                    &torrent_engine,
+                                )
+                                .await;
                                 let _ = g.remove_defender_exclusions_by_owner(&job_id);
                                 let _ = g.delete_job(&job_id);
                                 let games = g.list_games().unwrap_or_default();
@@ -1125,6 +1132,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     .find(|j| j.job_id == job_id)
                             };
                             if let Some(mut job) = job_opt {
+                                if let Some(tid) = active_torrents.lock().await.remove(&job_id)
+                                    && let Some(ref engine) = torrent_engine
+                                {
+                                    let _ = engine.delete_torrent(tid, false).await;
+                                }
                                 let has_staged_setup = job.staging_dir.exists()
                                     && find_file_named(&job.staging_dir, "setup.exe", 3).is_some();
                                 job.error_message = None;
@@ -3153,7 +3165,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 for entry in entries.flatten() {
                                     let p = entry.path();
                                     if p.is_dir() && !active_staging.contains(&p) {
-                                        let _ = scoped_remove_dir_all(&p, &root_refs);
+                                        let _ = scoped_remove_dir_all_with_retry(&p, &root_refs)
+                                            .await;
                                     }
                                 }
                             }
@@ -3177,7 +3190,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
     };
     let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
     let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
-                            let _ = scoped_remove_dir_all(&path, &root_refs);
+                            let _ = scoped_remove_dir_all_with_retry(&path, &root_refs).await;
                             let games = {
                                 let g = db.lock().await;
                                 g.list_games().unwrap_or_default()
@@ -3434,7 +3447,10 @@ async fn run_install_pipeline(
                 loop {
                     if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                         let _ = engine.pause(&handle).await;
+                        let tid = handle.id();
+                        drop(handle);
                         active_torrents.lock().await.remove(&job.job_id);
+                        let _ = engine.delete_torrent(tid, false).await;
                         return;
                     }
                     let tel = TorrentEngine::read_telemetry(&handle);
@@ -3542,11 +3558,15 @@ async fn run_install_pipeline(
                     md5_tasks = remaining;
 
                     if let Some(ref bad) = incremental_md5_failed {
+                        let _ = engine.pause(&handle).await;
+                        let tid = handle.id();
+                        drop(handle);
+                        active_torrents.lock().await.remove(&job.job_id);
+                        let _ = engine.delete_torrent(tid, false).await;
                         job.stage = InstallStage::Failed;
                         job.error_message = Some(bad.clone());
                         job.status_text = format!("MD5 mismatch: {bad}");
                         update_job(&job, &db, &tx, &ctx).await;
-                        active_torrents.lock().await.remove(&job.job_id);
                         return;
                     }
 
@@ -3575,7 +3595,10 @@ async fn run_install_pipeline(
                         }
                     }
                 }
+                let tid = handle.id();
+                drop(handle);
                 active_torrents.lock().await.remove(&job.job_id);
+                let _ = engine.delete_torrent(tid, false).await;
             }
             Err(e) => {
                 job.stage = InstallStage::Failed;
@@ -3663,6 +3686,15 @@ async fn run_install_pipeline(
         let _ = (&mut prep_prefix_handle).await;
         PathBuf::new()
     };
+
+    // Ensure no active librqbit torrent holds open file handles to setup.exe or
+    // fg-*.bin before invoking setup.exe (especially on Windows where it causes
+    // ERROR_SHARING_VIOLATION / os error 32).
+    if let Some(tid) = active_torrents.lock().await.remove(&job.job_id)
+        && let Some(ref engine) = torrent_engine
+    {
+        let _ = engine.delete_torrent(tid, false).await;
+    }
 
     job.stage = InstallStage::UnpackingRepack;
     job.download_mbps = 0.0;
@@ -3926,7 +3958,14 @@ async fn run_install_pipeline(
                 Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
             })
         };
-        cleanup_job_staging_and_torrents(&job, &paths, &settings);
+        cleanup_job_staging_and_torrents(
+            &job,
+            &paths,
+            &settings,
+            &active_torrents,
+            &torrent_engine,
+        )
+        .await;
     }
     let working_dir = shortcut_work_dir
         .or_else(|| {
@@ -4563,20 +4602,62 @@ fn find_file_named(
     None
 }
 
-fn cleanup_job_staging_and_torrents(job: &InstallJob, paths: &AppPaths, settings: &Settings) {
+fn is_retryable_cleanup_error(err: &tk_core::CoreError) -> bool {
+    if let tk_core::CoreError::Io(io_err) = err {
+        if io_err.kind() == std::io::ErrorKind::PermissionDenied {
+            return true;
+        }
+        if io_err.raw_os_error() == Some(32) {
+            // Windows ERROR_SHARING_VIOLATION (os error 32)
+            return true;
+        }
+    }
+    false
+}
+
+async fn scoped_remove_dir_all_with_retry(
+    target: &std::path::Path,
+    allowed_roots: &[&std::path::Path],
+) -> Result<(), tk_core::CoreError> {
+    const MAX_ATTEMPTS: usize = 5;
+    for attempt in 0..MAX_ATTEMPTS {
+        match scoped_remove_dir_all(target, allowed_roots) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt + 1 < MAX_ATTEMPTS && is_retryable_cleanup_error(&err) => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+async fn cleanup_job_staging_and_torrents(
+    job: &InstallJob,
+    paths: &AppPaths,
+    settings: &Settings,
+    active_torrents: &Arc<Mutex<HashMap<String, usize>>>,
+    torrent_engine: &Option<Arc<TorrentEngine>>,
+) {
+    if let Some(tid) = active_torrents.lock().await.remove(&job.job_id)
+        && let Some(engine) = torrent_engine
+    {
+        let _ = engine.delete_torrent(tid, true).await;
+    }
+
     let mut roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
     let legacy_torrents = paths.data_dir.join("torrents");
     let cache_torrents = paths.torrents_dir.clone();
     roots.push(legacy_torrents.clone());
     roots.push(cache_torrents.clone());
     let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
-    let _ = scoped_remove_dir_all(&job.staging_dir, &root_refs);
+    let _ = scoped_remove_dir_all_with_retry(&job.staging_dir, &root_refs).await;
 
     if let Some(hash_name) = job.staging_dir.file_name() {
         for base in [&legacy_torrents, &cache_torrents] {
             let candidate = base.join(hash_name);
             if candidate.is_dir() {
-                let _ = scoped_remove_dir_all(&candidate, &root_refs);
+                let _ = scoped_remove_dir_all_with_retry(&candidate, &root_refs).await;
             }
         }
     }
@@ -4585,11 +4666,11 @@ fn cleanup_job_staging_and_torrents(job: &InstallJob, paths: &AppPaths, settings
         for base in [&legacy_torrents, &cache_torrents] {
             let by_title = base.join(&job.title);
             if by_title.is_dir() {
-                let _ = scoped_remove_dir_all(&by_title, &root_refs);
+                let _ = scoped_remove_dir_all_with_retry(&by_title, &root_refs).await;
             }
             let by_sanitized = base.join(&sanitized);
             if by_sanitized.is_dir() {
-                let _ = scoped_remove_dir_all(&by_sanitized, &root_refs);
+                let _ = scoped_remove_dir_all_with_retry(&by_sanitized, &root_refs).await;
             }
         }
     }
