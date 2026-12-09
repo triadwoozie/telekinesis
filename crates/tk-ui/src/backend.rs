@@ -3699,11 +3699,23 @@ async fn run_install_pipeline(
         let lnk_dirs: Vec<PathBuf> = {
             #[cfg(target_os = "linux")]
             {
-                let pfx = prefix_dir.join("pfx/drive_c/users/steamuser");
-                vec![
-                    pfx.join("AppData/Roaming/Microsoft/Windows/Start Menu"),
-                    pfx.join("Desktop"),
-                ]
+                let pfx_root = prefix_dir.join("pfx/drive_c");
+                let mut dirs = vec![
+                    pfx_root.join("users/steamuser/AppData/Roaming/Microsoft/Windows/Start Menu"),
+                    pfx_root.join("users/steamuser/Desktop"),
+                    pfx_root.join("users/Public/Desktop"),
+                    pfx_root.join("ProgramData/Microsoft/Windows/Start Menu"),
+                ];
+                if let Ok(users) = std::fs::read_dir(pfx_root.join("users")) {
+                    for u in users.flatten() {
+                        let up = u.path();
+                        if up.is_dir() {
+                            dirs.push(up.join("AppData/Roaming/Microsoft/Windows/Start Menu"));
+                            dirs.push(up.join("Desktop"));
+                        }
+                    }
+                }
+                dirs
             }
             #[cfg(target_os = "windows")]
             {
@@ -3711,8 +3723,14 @@ async fn run_install_pipeline(
                 if let Some(app_data) = std::env::var_os("APPDATA") {
                     dirs.push(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu"));
                 }
+                if let Some(prog_data) = std::env::var_os("ProgramData") {
+                    dirs.push(PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu"));
+                }
                 if let Some(profile) = std::env::var_os("USERPROFILE") {
                     dirs.push(PathBuf::from(profile).join("Desktop"));
+                }
+                if let Some(public) = std::env::var_os("PUBLIC") {
+                    dirs.push(PathBuf::from(public).join("Desktop"));
                 }
                 dirs
             }
@@ -3802,7 +3820,7 @@ async fn run_install_pipeline(
         }
 
         let pfx_dir = prefix_dir.join("pfx");
-        tk_core::detect::collect_new_lnk_targets(
+        tk_core::detect::collect_new_lnk_shortcuts(
             &lnk_dirs,
             &lnk_before,
             if cfg!(target_os = "linux") {
@@ -3819,16 +3837,40 @@ async fn run_install_pipeline(
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
-    let ranked_exe = tk_core::detect::select_repack_executable(
-        &job.install_dir,
-        &job.title,
-        &shortcut_targets_after,
-    );
-    let verified_exe = match ranked_exe {
-        Some(det) if det.path.is_file() => Some((det.path, det.pe_metadata)),
-        _ => find_primary_game_exe(&job.install_dir)
-            .filter(|(p, _)| p.is_file())
-            .map(|(p, meta)| (p, Some(meta))),
+    let install_dir_canon =
+        std::fs::canonicalize(&job.install_dir).unwrap_or_else(|_| job.install_dir.clone());
+    let matched_shortcut = shortcut_targets_after.iter().find(|sc| {
+        if !sc.target_path.is_file() {
+            return false;
+        }
+        let target_canon =
+            std::fs::canonicalize(&sc.target_path).unwrap_or_else(|_| sc.target_path.clone());
+        target_canon.starts_with(&install_dir_canon) || sc.target_path.starts_with(&job.install_dir)
+    });
+
+    let (verified_exe, shortcut_work_dir, shortcut_launch_args) = if let Some(sc) = matched_shortcut
+    {
+        let meta = tk_core::pe::inspect_pe_file(&sc.target_path).ok();
+        let wd = sc.working_dir.clone().filter(|d| d.is_dir());
+        (
+            Some((sc.target_path.clone(), meta)),
+            wd,
+            sc.arguments.clone(),
+        )
+    } else {
+        let targets_only: Vec<PathBuf> = shortcut_targets_after
+            .iter()
+            .map(|s| s.target_path.clone())
+            .collect();
+        let ranked_exe =
+            tk_core::detect::select_repack_executable(&job.install_dir, &job.title, &targets_only);
+        let verified = match ranked_exe {
+            Some(det) if det.path.is_file() => Some((det.path, det.pe_metadata)),
+            _ => find_primary_game_exe(&job.install_dir)
+                .filter(|(p, _)| p.is_file())
+                .map(|(p, meta)| (p, Some(meta))),
+        };
+        (verified, None, None)
     };
     let Some((exe_path, pe_meta)) = verified_exe else {
         let msg = format!(
@@ -3857,10 +3899,13 @@ async fn run_install_pipeline(
         };
         cleanup_job_staging_and_torrents(&job, &paths, &settings);
     }
-    let working_dir = exe_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(PathBuf::from)
+    let working_dir = shortcut_work_dir
+        .or_else(|| {
+            exe_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| Some(job.install_dir.clone()));
 
     #[cfg(target_os = "windows")]
@@ -4097,7 +4142,7 @@ async fn run_install_pipeline(
             file_version: pe_meta.and_then(|m| m.file_version),
             is_running: false,
             platform: GamePlatform::WindowsProton,
-            launch_args: String::new(),
+            launch_args: shortcut_launch_args.unwrap_or_default(),
             env_vars: Vec::new(),
             gamemode_enabled: false,
             ld_preload: None,

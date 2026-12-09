@@ -1596,3 +1596,117 @@ fn local_steam_librarycache_cover_discovery() {
     let found_hdr = find_local_steam_librarycache_cover_in_roots(999000, &[steam_root]);
     assert_eq!(found_hdr.as_deref(), Some(header_only.as_path()));
 }
+
+fn build_test_lnk_bytes(target: &str, working_dir: &str, args: &str) -> Vec<u8> {
+    let mut buf = vec![0u8; 76];
+    buf[0..4].copy_from_slice(&0x0000_004Cu32.to_le_bytes());
+    // LinkFlags: HasLinkInfo (0x02) | HasWorkingDir (0x10) | HasArguments (0x20) | IsUnicode (0x80)
+    let flags: u32 = 0x02 | 0x10 | 0x20 | 0x80;
+    buf[20..24].copy_from_slice(&flags.to_le_bytes());
+
+    // LinkInfo block (28-byte header + ANSI LocalBasePath + 1-byte NUL CommonPathSuffix)
+    let target_bytes = target.as_bytes();
+    let local_base_offset: u32 = 28;
+    let suffix_offset: u32 = local_base_offset + target_bytes.len() as u32 + 1;
+    let link_info_size: u32 = suffix_offset + 1;
+    let mut li = vec![0u8; link_info_size as usize];
+    li[0..4].copy_from_slice(&link_info_size.to_le_bytes());
+    li[4..8].copy_from_slice(&28u32.to_le_bytes());
+    li[8..12].copy_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
+    li[16..20].copy_from_slice(&local_base_offset.to_le_bytes());
+    li[24..28].copy_from_slice(&suffix_offset.to_le_bytes());
+    li[28..28 + target_bytes.len()].copy_from_slice(target_bytes);
+    buf.extend_from_slice(&li);
+
+    let push_utf16_str = |out: &mut Vec<u8>, s: &str| {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        out.extend_from_slice(&(units.len() as u16).to_le_bytes());
+        for u in units {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+    };
+    push_utf16_str(&mut buf, working_dir);
+    push_utf16_str(&mut buf, args);
+    buf
+}
+
+#[test]
+fn lnk_shortcut_extraction_translates_z_drive_and_filters_uninstaller() {
+    use std::collections::HashSet;
+    use tk_core::detect::collect_new_lnk_shortcuts;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let pfx = tmp.path().join("pfx");
+    let desktop = pfx.join("drive_c/users/Public/Desktop");
+    std::fs::create_dir_all(&desktop).unwrap();
+
+    let game_lnk = desktop.join("DDLC Plus.lnk");
+    let unins_lnk = desktop.join("Uninstall DDLC.lnk");
+    let before: HashSet<PathBuf> = HashSet::new();
+
+    std::fs::write(
+        &game_lnk,
+        build_test_lnk_bytes(
+            r"Z:\home\user\Games\Titles\Doki Doki Literature Club Plus!\Doki Doki Literature Club Plus.exe",
+            r"Z:\home\user\Games\Titles\Doki Doki Literature Club Plus!",
+            "-dx11 --skip",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &unins_lnk,
+        build_test_lnk_bytes(
+            r"Z:\home\user\Games\Titles\Doki Doki Literature Club Plus!\unins000.exe",
+            r"Z:\home\user\Games\Titles\Doki Doki Literature Club Plus!",
+            "",
+        ),
+    )
+    .unwrap();
+
+    let resolved = collect_new_lnk_shortcuts(&[desktop], &before, Some(&pfx));
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(
+        resolved[0].target_path,
+        PathBuf::from(
+            "/home/user/Games/Titles/Doki Doki Literature Club Plus!/Doki Doki Literature Club Plus.exe"
+        )
+    );
+    assert_eq!(
+        resolved[0].working_dir.as_deref(),
+        Some(std::path::Path::new(
+            "/home/user/Games/Titles/Doki Doki Literature Club Plus!"
+        ))
+    );
+    assert_eq!(resolved[0].arguments.as_deref(), Some("-dx11 --skip"));
+}
+
+#[test]
+fn fallback_executable_scoring_excludes_x3_and_patch_helpers_and_strips_repack_tags() {
+    use tk_core::detect::select_repack_executable;
+    use tk_core::paths::sanitize_game_dir_name;
+
+    assert_eq!(
+        sanitize_game_dir_name("Doki Doki Literature Club Plus! [FitGirl Repack]"),
+        "Doki Doki Literature Club Plus!"
+    );
+    assert_eq!(
+        sanitize_game_dir_name("Cyberpunk 2077 [v2.12] [DODI Repack]"),
+        "Cyberpunk 2077"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let game_dir = tmp.path().join("DDLC");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let dummy_pe = minimal_pe32plus_exe(4096);
+
+    std::fs::write(game_dir.join("x3.exe"), &dummy_pe).unwrap();
+    std::fs::write(game_dir.join("xdelta3.exe"), &dummy_pe).unwrap();
+    std::fs::write(game_dir.join("patch.exe"), &dummy_pe).unwrap();
+    std::fs::write(game_dir.join("UnityPlayer.dll"), b"unity").unwrap();
+    let main_exe = game_dir.join("Doki Doki Literature Club Plus.exe");
+    std::fs::write(&main_exe, &dummy_pe).unwrap();
+
+    let picked = select_repack_executable(&game_dir, "Doki Doki Literature Club Plus!", &[])
+        .expect("main executable should be selected");
+    assert_eq!(picked.path, main_exe);
+}

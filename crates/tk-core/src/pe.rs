@@ -129,13 +129,7 @@ pub fn find_primary_game_exe(install_dir: &Path) -> Option<(PathBuf, PeMetadata)
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if file_name.starts_with("unins")
-                || file_name == "setup.exe"
-                || file_name == "quicksfv.exe"
-                || file_name.contains("crashreporter")
-                || file_name.contains("dxsetup")
-                || file_name.contains("vc_redist")
-            {
+            if crate::detect::is_ignored_binary_name(&file_name) {
                 continue;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);

@@ -19,12 +19,20 @@ pub fn has_mz_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && bytes[0..2] == *b"MZ"
 }
 
-fn is_ignored_binary_name(file_name_lower: &str) -> bool {
+pub fn is_ignored_binary_name(file_name_lower: &str) -> bool {
     file_name_lower.starts_with("unins")
         || file_name_lower.starts_with("uninstall")
         || file_name_lower == "setup.exe"
         || file_name_lower == "setup.sh"
         || file_name_lower == "quicksfv.exe"
+        || file_name_lower == "x3.exe"
+        || file_name_lower.starts_with("xdelta")
+        || file_name_lower == "hdiffz.exe"
+        || (file_name_lower.starts_with("patch") && file_name_lower.ends_with(".exe"))
+        || file_name_lower == "srep.exe"
+        || file_name_lower == "lolz.exe"
+        || file_name_lower == "7z.exe"
+        || file_name_lower == "7za.exe"
         || file_name_lower.starts_with("unitycrashhandler")
         || file_name_lower.starts_with("crashreportclient")
         || file_name_lower.contains("crashreporter")
@@ -32,6 +40,7 @@ fn is_ignored_binary_name(file_name_lower: &str) -> bool {
         || file_name_lower.starts_with("ue4prereqsetup")
         || file_name_lower.starts_with("ueprereqsetup")
         || file_name_lower.contains("dxsetup")
+        || file_name_lower.contains("dxwebsetup")
         || file_name_lower.contains("vc_redist")
         || file_name_lower.contains("vcredist")
         || file_name_lower.starts_with("language_changer")
@@ -259,9 +268,18 @@ pub fn select_repack_executable(
             .count() as i64;
         score += overlap * 10_000;
 
-        // 3. Unreal Engine shipping binary or top-level install_dir binary
+        // 3. Unity / Unreal Engine shipping binary or top-level install_dir binary
         if file_name_lower.ends_with("-win64-shipping.exe") {
             score += 5_000;
+        } else if det.path.parent().is_some_and(|p| {
+            p.join("UnityPlayer.dll").is_file()
+                || p.join(format!(
+                    "{}_Data",
+                    det.path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+                ))
+                .is_dir()
+        }) {
+            score += 7_500;
         } else if det.path.parent() == Some(install_dir) {
             score += 2_500;
         }
@@ -297,14 +315,48 @@ pub fn snapshot_lnk_files(dirs: &[PathBuf]) -> std::collections::HashSet<PathBuf
     out
 }
 
-/// Resolves target `.exe` paths from `.lnk` files created after `before` snapshot.
-pub fn collect_new_lnk_targets(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLnkShortcut {
+    pub target_path: PathBuf,
+    pub working_dir: Option<PathBuf>,
+    pub arguments: Option<String>,
+}
+
+pub fn translate_wine_or_win_path(raw: &Path, prefix_dir: Option<&Path>) -> PathBuf {
+    let raw_str = raw.to_string_lossy();
+    let normalized = raw_str.replace('\\', "/");
+    if let Some(pfx) = prefix_dir {
+        if let Some(rest) = normalized
+            .strip_prefix("C:/")
+            .or_else(|| normalized.strip_prefix("c:/"))
+        {
+            return pfx.join("drive_c").join(rest);
+        }
+        if let Some(rest) = normalized
+            .strip_prefix("Z:/")
+            .or_else(|| normalized.strip_prefix("z:/"))
+        {
+            return PathBuf::from(format!("/{rest}"));
+        }
+    } else if let Some(rest) = normalized
+        .strip_prefix("Z:/")
+        .or_else(|| normalized.strip_prefix("z:/"))
+        && cfg!(not(target_os = "windows"))
+    {
+        return PathBuf::from(format!("/{rest}"));
+    }
+    raw.to_path_buf()
+}
+
+/// Resolves target `.exe` paths, working directories, and arguments from `.lnk` files
+/// created after `before` snapshot.
+pub fn collect_new_lnk_shortcuts(
     dirs: &[PathBuf],
     before: &std::collections::HashSet<PathBuf>,
     prefix_dir: Option<&Path>,
-) -> Vec<PathBuf> {
+) -> Vec<ResolvedLnkShortcut> {
     let after = snapshot_lnk_files(dirs);
-    let mut targets = Vec::new();
+    let mut shortcuts = Vec::new();
     for lnk_path in after.difference(before) {
         let Ok(parsed) = crate::win_import::parse_lnk_file(lnk_path) else {
             continue;
@@ -313,6 +365,15 @@ pub fn collect_new_lnk_targets(
             continue;
         };
         let raw_str = raw_target.to_string_lossy();
+        let lower_raw = raw_str.to_ascii_lowercase();
+        if lower_raw.starts_with("http://")
+            || lower_raw.starts_with("https://")
+            || lower_raw.ends_with(".url")
+            || lower_raw.ends_with(".html")
+            || lower_raw.ends_with(".htm")
+        {
+            continue;
+        }
         let normalized = raw_str.replace('\\', "/");
         let fname = Path::new(&normalized)
             .file_name()
@@ -322,24 +383,31 @@ pub fn collect_new_lnk_targets(
         if is_ignored_binary_name(&fname) {
             continue;
         }
-        let host_path = if let Some(pfx) = prefix_dir {
-            if let Some(rest) = normalized
-                .strip_prefix("C:/")
-                .or_else(|| normalized.strip_prefix("c:/"))
-            {
-                pfx.join("drive_c").join(rest)
-            } else if let Some(rest) = normalized
-                .strip_prefix("Z:/")
-                .or_else(|| normalized.strip_prefix("z:/"))
-            {
-                PathBuf::from(format!("/{rest}"))
-            } else {
-                raw_target
-            }
-        } else {
-            raw_target
-        };
-        targets.push(host_path);
+        let target_path = translate_wine_or_win_path(&raw_target, prefix_dir);
+        let working_dir = parsed
+            .working_dir
+            .map(|wd| translate_wine_or_win_path(&wd, prefix_dir));
+        let arguments = parsed.arguments.and_then(|a| {
+            let trimmed = a.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        shortcuts.push(ResolvedLnkShortcut {
+            target_path,
+            working_dir,
+            arguments,
+        });
     }
-    targets
+    shortcuts
+}
+
+/// Resolves target `.exe` paths from `.lnk` files created after `before` snapshot.
+pub fn collect_new_lnk_targets(
+    dirs: &[PathBuf],
+    before: &std::collections::HashSet<PathBuf>,
+    prefix_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    collect_new_lnk_shortcuts(dirs, before, prefix_dir)
+        .into_iter()
+        .map(|s| s.target_path)
+        .collect()
 }

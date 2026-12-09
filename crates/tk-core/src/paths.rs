@@ -95,9 +95,21 @@ impl AppPaths {
 }
 
 /// Sanitizes a game title into a safe single directory name for `Games/Titles/<Title>`
-/// and `Games/Prefixes/<Title>`.
+/// and `Games/Prefixes/<Title>`, stripping `[FitGirl Repack]` and trailing repack/version
+/// bracket tags.
 pub fn sanitize_game_dir_name(title: &str) -> String {
-    let cleaned: String = title
+    let mut base = crate::steam::normalize_game_title(title);
+    loop {
+        let trimmed = base.trim_end();
+        if trimmed.ends_with(']')
+            && let Some(open_idx) = trimmed.rfind('[')
+        {
+            base = trimmed[..open_idx].trim_end().to_string();
+            continue;
+        }
+        break;
+    }
+    let cleaned: String = base
         .trim()
         .chars()
         .map(|c| match c {
