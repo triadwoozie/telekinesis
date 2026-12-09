@@ -590,13 +590,13 @@ pub fn render_install_modal(app: &mut TelekinesisApp, ctx: &egui::Context) {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let input_w = (ui.available_width() - 192.0).max(160.0);
-                        ui.add_sized(
-                            vec2(input_w, 30.0),
-                            egui::TextEdit::singleline(&mut modal.source_input)
-                                .hint_text("magnet:?xt=urn:btih:... or path to .torrent")
-                                .vertical_align(Align::Center)
-                                .margin(Margin::symmetric(10, 5)),
+                        let input_w = (ui.available_width() - 88.0 * 2.0 - 16.0).max(160.0);
+                        styled_modal_input(
+                            ui,
+                            &mut modal.source_input,
+                            "magnet:?xt=urn:btih:... or path to .torrent",
+                            input_w,
+                            30.0,
                         );
                         if widgets::secondary_button(
                             ui,

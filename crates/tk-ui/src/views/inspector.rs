@@ -333,8 +333,8 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             game.exe_path.to_string_lossy().to_string()
         };
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let box_w = (ui.available_width() - 82.0).max(100.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let box_w = (ui.available_width() - 84.0).max(100.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::hover());
             ui.painter().rect(
                 rect,
@@ -387,8 +387,8 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             .to_string_lossy()
             .to_string();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let box_w = (ui.available_width() - 82.0).max(100.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let box_w = (ui.available_width() - 84.0).max(100.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::hover());
             ui.painter().rect(
                 rect,

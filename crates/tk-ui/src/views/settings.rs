@@ -694,6 +694,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     );
                                     ui.add_space(3.0);
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
                                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                             ui.add(
                                                 egui::Label::new(
@@ -752,6 +753,7 @@ pub fn render(app: &mut TelekinesisApp, root_ui: &mut Ui) {
                                     );
                                     ui.add_space(3.0);
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
                                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                             ui.add(
                                                 egui::Label::new(

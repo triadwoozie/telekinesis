@@ -144,6 +144,12 @@ pub enum BackendCommand {
     CancelJob {
         job_id: String,
     },
+    RetryJob {
+        job_id: String,
+    },
+    DismissJob {
+        job_id: String,
+    },
     ToggleJobSeed {
         job_id: String,
         seed: bool,
@@ -690,9 +696,9 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
 
                         let _ = tx_tel
                             .send(UiEvent::TelemetryTick {
-                                download_mbps: live_dl_mbps,
-                                write_mbps: live_write_mbps,
-                                upload_mbps: live_ul_mbps,
+                                download_mbps: crate::widgets::install_verbs::sanitize_mbps(live_dl_mbps),
+                                write_mbps: crate::widgets::install_verbs::sanitize_mbps(live_write_mbps),
+                                upload_mbps: crate::widgets::install_verbs::sanitize_mbps(live_ul_mbps),
                                 total_ram_mb,
                                 avail_ram_mb,
                                 cpu_usage_pct,
@@ -802,6 +808,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 total_bytes: 0,
                                 download_mbps: 0.0,
                                 upload_mbps: 0.0,
+                                eta_seconds: None,
                                 verified_archives: 0,
                                 total_archives: 0,
                             };
@@ -1098,6 +1105,88 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     .send(UiEvent::Toast("Install cancelled and temporary files removed".to_string()))
                                     .await;
                                 ctx.request_repaint();
+                            }
+                        }
+                        BackendCommand::DismissJob { job_id } => {
+                            let g = db.lock().await;
+                            let _ = g.remove_defender_exclusions_by_owner(&job_id);
+                            let _ = g.delete_job(&job_id);
+                            let _ = event_tx
+                                .send(UiEvent::JobsUpdated(g.list_jobs().unwrap_or_default()))
+                                .await;
+                            ctx.request_repaint();
+                        }
+                        BackendCommand::RetryJob { job_id } => {
+                            let job_opt = {
+                                let g = db.lock().await;
+                                g.list_jobs()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|j| j.job_id == job_id)
+                            };
+                            if let Some(mut job) = job_opt {
+                                let has_staged_setup = job.staging_dir.exists()
+                                    && find_file_named(&job.staging_dir, "setup.exe", 3).is_some();
+                                job.error_message = None;
+                                job.download_mbps = 0.0;
+                                job.upload_mbps = 0.0;
+                                job.eta_seconds = None;
+                                job.updated_at = unix_now();
+                                if has_staged_setup {
+                                    job.stage = InstallStage::VerifyingBins;
+    job.download_mbps = 0.0;
+    job.upload_mbps = 0.0;
+    job.eta_seconds = None;
+                                    job.progress = 0.65;
+                                    job.status_text = "Resuming from verification".to_string();
+                                } else {
+                                    job.stage = InstallStage::Downloading;
+                                    job.progress = 0.0;
+                                    job.status_text = "Retrying download".to_string();
+                                }
+                                {
+                                    let g = db.lock().await;
+                                    let _ = g.upsert_job(&job);
+                                    let _ = event_tx
+                                        .send(UiEvent::JobsUpdated(
+                                            g.list_jobs().unwrap_or_default(),
+                                        ))
+                                        .await;
+                                }
+                                ctx.request_repaint();
+
+                                let cancel_flag =
+                                    Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                job_flags
+                                    .lock()
+                                    .await
+                                    .insert(job_id.clone(), Arc::clone(&cancel_flag));
+
+                                let db_c = Arc::clone(&db);
+                                let tx = event_tx.clone();
+                                let ctx_c = ctx.clone();
+                                let te = torrent_engine.clone();
+                                let client = http_client.clone();
+                                let p = paths.clone();
+                                let at = Arc::clone(&active_torrents);
+                                let ap = Arc::clone(&active_child_pids);
+                                tokio::spawn(async move {
+                                    run_install_pipeline(
+                                        job,
+                                        db_c,
+                                        tx,
+                                        ctx_c,
+                                        te,
+                                        client,
+                                        p,
+                                        cancel_flag,
+                                        at,
+                                        ap,
+                                        None,
+                                        Vec::new(),
+                                    )
+                                    .await;
+                                });
                             }
                         }
                         BackendCommand::ClearTemporaryDownloads => {
@@ -3224,8 +3313,10 @@ async fn run_install_pipeline(
         }
     };
 
-    job.stage = InstallStage::Downloading;
-    job.status_text = "Downloading selected repack files".to_string();
+    if job.stage != InstallStage::VerifyingBins {
+        job.stage = InstallStage::Downloading;
+        job.status_text = "Downloading selected repack files".to_string();
+    }
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
@@ -3312,8 +3403,11 @@ async fn run_install_pipeline(
     let mut art_handle = tokio::spawn(art_fut);
     let mut verified_rel_paths: HashSet<String> = HashSet::new();
     let mut incremental_md5_failed: Option<String> = None;
+    let skip_download = job.stage == InstallStage::VerifyingBins
+        && job.staging_dir.exists()
+        && find_file_named(&job.staging_dir, "setup.exe", 3).is_some();
 
-    if let Some(ref engine) = torrent_engine {
+    if !skip_download && let Some(ref engine) = torrent_engine {
         match engine
             .start_selective_download(
                 &job.source_uri,
@@ -3364,16 +3458,22 @@ async fn run_install_pipeline(
                         last_sample_time = std::time::Instant::now();
                         last_progress_bytes = tel.downloaded_bytes;
                     }
+                    let clean_dl = crate::widgets::install_verbs::sanitize_mbps(ema_dl_mbps);
+                    let clean_ul = crate::widgets::install_verbs::sanitize_mbps(tel.upload_mbps);
                     job.progress = tel.progress * 0.65;
                     job.downloaded_bytes = tel.downloaded_bytes;
                     job.total_bytes = tel.total_bytes;
-                    job.download_mbps = ema_dl_mbps;
-                    job.upload_mbps = tel.upload_mbps;
-                    job.status_text = format!(
-                        "Downloading ({:.1}%) · {:.1} MB/s",
-                        tel.progress * 100.0,
-                        ema_dl_mbps
-                    );
+                    job.download_mbps = clean_dl;
+                    job.upload_mbps = clean_ul;
+                    job.eta_seconds = if tel.total_bytes > tel.downloaded_bytes && clean_dl >= 0.05
+                    {
+                        let remaining = (tel.total_bytes - tel.downloaded_bytes) as f64;
+                        let bps = f64::from(clean_dl) * 1024.0 * 1024.0;
+                        Some((remaining / bps).ceil().max(1.0) as u64)
+                    } else {
+                        None
+                    };
+                    job.status_text = format!("Downloading ({:.1}%)", tel.progress * 100.0,);
 
                     // Incremental per-file MD5 check as individual files hit 100%
                     let mut md5_base_dir = job.staging_dir.clone();
@@ -3496,6 +3596,9 @@ async fn run_install_pipeline(
     }
 
     job.stage = InstallStage::VerifyingBins;
+    job.download_mbps = 0.0;
+    job.upload_mbps = 0.0;
+    job.eta_seconds = None;
     job.progress = 0.70;
     job.status_text = "Verifying MD5/fitgirl-bins.md5".to_string();
     job.updated_at = unix_now();
@@ -3562,6 +3665,9 @@ async fn run_install_pipeline(
     };
 
     job.stage = InstallStage::UnpackingRepack;
+    job.download_mbps = 0.0;
+    job.upload_mbps = 0.0;
+    job.eta_seconds = None;
     job.progress = 0.85;
     job.status_text = "Running headless setup.exe".to_string();
     job.updated_at = unix_now();
@@ -4313,6 +4419,7 @@ async fn reinstall_game_task(
         total_bytes: 0,
         download_mbps: 0.0,
         upload_mbps: 0.0,
+        eta_seconds: None,
         verified_archives: 0,
         total_archives: 0,
     };

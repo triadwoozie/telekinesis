@@ -301,6 +301,12 @@ pub fn active_jobs(jobs: &[InstallJob]) -> Vec<&InstallJob> {
     jobs.iter().filter(|j| !j.stage.is_terminal()).collect()
 }
 
+pub fn dock_or_failed_jobs(jobs: &[InstallJob]) -> Vec<&InstallJob> {
+    jobs.iter()
+        .filter(|j| !j.stage.is_terminal() || j.stage == tk_core::InstallStage::Failed)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

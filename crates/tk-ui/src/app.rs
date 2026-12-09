@@ -2,7 +2,7 @@ use crate::art_cache::{ArtCache, ArtKind};
 use crate::backend::{BackendCommand, BackendHandle, PrefixStats, UiEvent, spawn_backend};
 use crate::view_model::{
     InspectorTab, LibraryCategory, LibraryFilter, NavHistory, NavRoute, PreFlightState, SortBy,
-    StorageCategory, ViewMode, active_jobs, filter_and_sort_games,
+    StorageCategory, ViewMode, active_jobs, dock_or_failed_jobs, filter_and_sort_games,
 };
 use crate::{icons, theme, updates, widgets};
 use egui::{
@@ -1183,7 +1183,10 @@ impl TelekinesisApp {
                 let installing: Vec<InstallJob> = if self.category == LibraryCategory::Favorites {
                     Vec::new()
                 } else {
-                    active_jobs(&self.jobs).into_iter().cloned().collect()
+                    dock_or_failed_jobs(&self.jobs)
+                        .into_iter()
+                        .cloned()
+                        .collect()
                 };
 
                 if filtered_games.is_empty() && installing.is_empty() {
@@ -1239,19 +1242,29 @@ impl TelekinesisApp {
                                                             crate::views::library::render_cover_card(
                                                                 self, ctx, ui, g, metrics,
                                                             );
-                                                        } else if let Some(j) = j_opt
-                                                            && render_installing_card(
+                                                        } else if let Some(j) = j_opt {
+                                                            match render_installing_card(
                                                                 ui,
                                                                 j,
                                                                 metrics.cover_w,
                                                                 metrics.cover_h,
-                                                            )
-                                                        {
-                                                            self.send_cmd(
-                                                                BackendCommand::CancelJob {
-                                                                    job_id: j.job_id.clone(),
-                                                                },
-                                                            );
+                                                            ) {
+                                                                InstallingCardAction::Cancel => {
+                                                                    self.send_cmd(
+                                                                        BackendCommand::CancelJob {
+                                                                            job_id: j.job_id.clone(),
+                                                                        },
+                                                                    );
+                                                                }
+                                                                InstallingCardAction::Retry => {
+                                                                    self.send_cmd(
+                                                                        BackendCommand::RetryJob {
+                                                                            job_id: j.job_id.clone(),
+                                                                        },
+                                                                    );
+                                                                }
+                                                                InstallingCardAction::None => {}
+                                                            }
                                                         }
                                                     }
                                                 });
@@ -2021,8 +2034,12 @@ impl TelekinesisApp {
                                             "Download / Unpack",
                                             &format!(
                                                 "{:.1} / {:.1} MB/s",
-                                                dl_vec.last().copied().unwrap_or(0.0),
-                                                wr_vec.last().copied().unwrap_or(0.0)
+                                                widgets::install_verbs::sanitize_mbps(
+                                                    dl_vec.last().copied().unwrap_or(0.0)
+                                                ),
+                                                widgets::install_verbs::sanitize_mbps(
+                                                    wr_vec.last().copied().unwrap_or(0.0)
+                                                )
                                             ),
                                         );
                                         ui.add_space(8.0);
@@ -2034,7 +2051,12 @@ impl TelekinesisApp {
                                             Color32::from_rgb(0x4e, 0xa6, 0x7a),
                                             Color32::from_rgb(0x4e, 0xa6, 0x7a),
                                             "Upload (Active / Seed)",
-                                            &format!("{:.1} MB/s", ul_vec.last().copied().unwrap_or(0.0)),
+                                            &format!(
+                                                "{:.1} MB/s",
+                                                widgets::install_verbs::sanitize_mbps(
+                                                    ul_vec.last().copied().unwrap_or(0.0)
+                                                )
+                                            ),
                                         );
 
                                     ui.add_space(14.0);
@@ -2305,20 +2327,25 @@ impl TelekinesisApp {
                         widgets::spoon_anim::render_spoon_widget(ui, 68.0, is_active);
                         ui.add_space(8.0);
 
+                        let is_failed = job.stage == InstallStage::Failed;
                         let verb = widgets::install_verbs::format_install_verb_animated(
                             job.stage, elapsed, is_active,
                         );
                         let pulse = if is_active {
                             0.70 + 0.30 * ((elapsed as f32 * 3.0).sin() * 0.5 + 0.5)
                         } else {
-                            0.85
+                            0.95
                         };
-                        let verb_col = Color32::from_rgba_unmultiplied(
-                            theme::ACCENT_TELEMETRY.r(),
-                            theme::ACCENT_TELEMETRY.g(),
-                            theme::ACCENT_TELEMETRY.b(),
-                            (255.0 * pulse).round() as u8,
-                        );
+                        let verb_col = if is_failed {
+                            theme::STATUS_ERR
+                        } else {
+                            Color32::from_rgba_unmultiplied(
+                                theme::ACCENT_TELEMETRY.r(),
+                                theme::ACCENT_TELEMETRY.g(),
+                                theme::ACCENT_TELEMETRY.b(),
+                                (255.0 * pulse).round() as u8,
+                            )
+                        };
                         let mut job_line = egui::text::LayoutJob::default();
                         job_line.append(
                             &verb,
@@ -2329,8 +2356,43 @@ impl TelekinesisApp {
                                 ..Default::default()
                             },
                         );
+                        let status_suffix = if is_failed {
+                            let err = job
+                                .error_message
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&job.status_text);
+                            format!(" · {err}")
+                        } else {
+                            let dl = widgets::install_verbs::sanitize_mbps(job.download_mbps);
+                            let speed_part = if job.stage == InstallStage::Downloading && dl >= 0.05
+                            {
+                                format!(" · {:.1} MB/s", dl)
+                            } else {
+                                String::new()
+                            };
+                            let bytes_part =
+                                if job.stage == InstallStage::Downloading && job.total_bytes > 0 {
+                                    format!(
+                                        " · Downloaded {} / {}",
+                                        tk_core::classifier::format_bytes(job.downloaded_bytes),
+                                        tk_core::classifier::format_bytes(job.total_bytes)
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                            let eta_part = job
+                                .eta_seconds
+                                .map(|s| format!(" · {}", widgets::install_verbs::format_eta(s)))
+                                .unwrap_or_default();
+                            format!(
+                                " · {} ({:.1}%){bytes_part}{speed_part}{eta_part}",
+                                job.status_text,
+                                job.progress * 100.0
+                            )
+                        };
                         job_line.append(
-                            &format!(" · {} ({:.0}%)", job.status_text, job.progress * 100.0),
+                            &status_suffix,
                             0.0,
                             egui::TextFormat {
                                 font_id: egui::FontId::proportional(12.5),
@@ -2373,55 +2435,84 @@ impl TelekinesisApp {
                     });
 
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !job.stage.is_terminal() {
-                                if widgets::secondary_button(ui, None, "Cancel", None, 26.0)
-                                    .clicked()
-                                {
-                                    self.send_cmd(BackendCommand::CancelJob {
+                    ui.allocate_ui_with_layout(
+                        vec2(inner_w, 28.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.scope(|ui| {
+                                ui.set_width(90.0);
+                                let mut seed = job
+                                    .seed_override
+                                    .unwrap_or(self.settings.seed_after_install);
+                                if widgets::checkbox(ui, &mut seed, "Seed").clicked() {
+                                    self.send_cmd(BackendCommand::ToggleJobSeed {
                                         job_id: job.job_id.clone(),
+                                        seed,
                                     });
                                 }
-                                if job.stage == InstallStage::Paused {
-                                    if widgets::primary_button(
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if job.stage == InstallStage::Failed {
+                                    if widgets::secondary_button(
                                         ui,
-                                        Some(icons::PLAY),
-                                        "Resume",
                                         None,
-                                        26.0,
+                                        "Dismiss",
+                                        Some(84.0),
+                                        28.0,
                                     )
                                     .clicked()
                                     {
-                                        self.send_cmd(BackendCommand::ResumeJob {
+                                        self.send_cmd(BackendCommand::DismissJob {
                                             job_id: job.job_id.clone(),
                                         });
                                     }
-                                } else if widgets::secondary_button(
-                                    ui,
-                                    Some(icons::PAUSE),
-                                    "Pause",
-                                    None,
-                                    26.0,
-                                )
-                                .clicked()
-                                {
-                                    self.send_cmd(BackendCommand::PauseJob {
-                                        job_id: job.job_id.clone(),
-                                    });
+                                    if widgets::primary_button(ui, None, "Retry", Some(84.0), 28.0)
+                                        .clicked()
+                                    {
+                                        self.send_cmd(BackendCommand::RetryJob {
+                                            job_id: job.job_id.clone(),
+                                        });
+                                    }
+                                } else if !job.stage.is_terminal() {
+                                    if widgets::secondary_button(ui, None, "Cancel", None, 28.0)
+                                        .clicked()
+                                    {
+                                        self.send_cmd(BackendCommand::CancelJob {
+                                            job_id: job.job_id.clone(),
+                                        });
+                                    }
+                                    if job.stage == InstallStage::Paused {
+                                        if widgets::primary_button(
+                                            ui,
+                                            Some(icons::PLAY),
+                                            "Resume",
+                                            None,
+                                            28.0,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.send_cmd(BackendCommand::ResumeJob {
+                                                job_id: job.job_id.clone(),
+                                            });
+                                        }
+                                    } else if widgets::secondary_button(
+                                        ui,
+                                        Some(icons::PAUSE),
+                                        "Pause",
+                                        None,
+                                        28.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.send_cmd(BackendCommand::PauseJob {
+                                            job_id: job.job_id.clone(),
+                                        });
+                                    }
                                 }
-                            }
-                            let mut seed = job
-                                .seed_override
-                                .unwrap_or(self.settings.seed_after_install);
-                            if widgets::checkbox(ui, &mut seed, "Seed").clicked() {
-                                self.send_cmd(BackendCommand::ToggleJobSeed {
-                                    job_id: job.job_id.clone(),
-                                    seed,
-                                });
-                            }
-                        });
-                    });
+                            });
+                        },
+                    );
                 });
             });
     }
@@ -3340,7 +3431,7 @@ impl eframe::App for TelekinesisApp {
         #[cfg(target_os = "linux")]
         self.render_umip_modal(&ctx);
 
-        let active = active_jobs(&self.jobs);
+        let active = dock_or_failed_jobs(&self.jobs);
         let inspector_w = if self.right_dock_open && self.nav.current() == NavRoute::Library {
             340.0
         } else {
@@ -3359,6 +3450,12 @@ impl eframe::App for TelekinesisApp {
             }
             widgets::bottom_dock::BottomDockAction::Cancel(id) => {
                 self.send_cmd(BackendCommand::CancelJob { job_id: id });
+            }
+            widgets::bottom_dock::BottomDockAction::Retry(id) => {
+                self.send_cmd(BackendCommand::RetryJob { job_id: id });
+            }
+            widgets::bottom_dock::BottomDockAction::Dismiss(id) => {
+                self.send_cmd(BackendCommand::DismissJob { job_id: id });
             }
         }
         self.handle_screenshot_hook(&ctx);
@@ -3469,9 +3566,22 @@ impl TelekinesisApp {
     }
 }
 
-fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f32) -> bool {
-    let mut cancel_clicked = false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallingCardAction {
+    None,
+    Cancel,
+    Retry,
+}
+
+fn render_installing_card(
+    ui: &mut Ui,
+    job: &InstallJob,
+    width: f32,
+    cover_h: f32,
+) -> InstallingCardAction {
+    let mut action = InstallingCardAction::None;
     let elapsed = ui.ctx().input(|i| i.time);
+    let is_failed = job.stage == InstallStage::Failed;
     let is_active = !job.stage.is_terminal() && job.stage != InstallStage::Paused;
     if is_active {
         ui.ctx()
@@ -3488,7 +3598,14 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     p.rect_stroke(
         rect,
         CornerRadius::same(8),
-        Stroke::new(1.0_f32, Color32::from_rgb(0x2e, 0x30, 0x36)),
+        Stroke::new(
+            1.0_f32,
+            if is_failed {
+                Color32::from_rgb(0x96, 0x44, 0x3a)
+            } else {
+                Color32::from_rgb(0x2e, 0x30, 0x36)
+            },
+        ),
         StrokeKind::Inside,
     );
 
@@ -3501,9 +3618,13 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
         pos2(inner.max.x, rect.max.y - 10.0),
     );
 
-    // Upper-middle area: 56x56 spoon + 10px + verb pill + 10px + 84x28 Cancel button
+    // Upper-middle area: 56x56 spoon + 10px + verb pill + buttons
     let upper_rect = Rect::from_min_max(inner.min, pos2(inner.max.x, footer_rect.min.y - 8.0));
-    let content_h = 56.0 + 10.0 + 24.0 + 10.0 + 28.0;
+    let content_h = if is_failed {
+        56.0 + 8.0 + 24.0 + 8.0 + 28.0 + 6.0 + 28.0
+    } else {
+        56.0 + 10.0 + 24.0 + 10.0 + 28.0
+    };
     let top_y = (upper_rect.center().y - content_h * 0.5).max(upper_rect.min.y);
     let center_block = Rect::from_min_max(
         pos2(upper_rect.min.x, top_y),
@@ -3512,23 +3633,42 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
     ui.scope_builder(egui::UiBuilder::new().max_rect(center_block), |ui| {
         ui.vertical_centered(|ui| {
             widgets::spoon_anim::render_spoon_widget(ui, 56.0, is_active);
-            ui.add_space(10.0);
+            ui.add_space(if is_failed { 8.0 } else { 10.0 });
 
-            let verb =
-                widgets::install_verbs::format_install_verb_animated(job.stage, elapsed, is_active);
-            let pill_text = format!("{verb} {:.0}%", job.progress * 100.0);
-            let pill_galley = ui.painter().layout_no_wrap(
-                pill_text,
-                egui::FontId::proportional(12.0),
-                Color32::from_rgb(0xde, 0xb0, 0x32),
-            );
+            let pill_text = if is_failed {
+                "Setup Failed".to_string()
+            } else {
+                let verb = widgets::install_verbs::format_install_verb_animated(
+                    job.stage, elapsed, is_active,
+                );
+                format!("{verb} {:.0}%", job.progress * 100.0)
+            };
+            let pill_fg = if is_failed {
+                Color32::from_rgb(0xf0, 0xed, 0xe6)
+            } else {
+                Color32::from_rgb(0xde, 0xb0, 0x32)
+            };
+            let pill_galley =
+                ui.painter()
+                    .layout_no_wrap(pill_text, egui::FontId::proportional(12.0), pill_fg);
             let pill_w = (pill_galley.size().x + 20.0).min(upper_rect.width());
             let (pill_rect, _) = ui.allocate_exact_size(vec2(pill_w, 24.0), Sense::hover());
             ui.painter().rect(
                 pill_rect,
                 CornerRadius::same(255),
-                Color32::from_rgb(0x25, 0x22, 0x16),
-                Stroke::new(1.0_f32, Color32::from_rgb(0x59, 0x43, 0x1b)),
+                if is_failed {
+                    Color32::from_rgb(0x2a, 0x1b, 0x19)
+                } else {
+                    Color32::from_rgb(0x25, 0x22, 0x16)
+                },
+                Stroke::new(
+                    1.0_f32,
+                    if is_failed {
+                        Color32::from_rgb(0x96, 0x44, 0x3a)
+                    } else {
+                        Color32::from_rgb(0x59, 0x43, 0x1b)
+                    },
+                ),
                 StrokeKind::Inside,
             );
             ui.painter().galley(
@@ -3537,10 +3677,34 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
                     pill_rect.center().y - pill_galley.size().y * 0.5,
                 ),
                 pill_galley,
-                Color32::from_rgb(0xde, 0xb0, 0x32),
+                pill_fg,
             );
 
-            ui.add_space(10.0);
+            if is_failed {
+                ui.add_space(8.0);
+                let (retry_rect, retry_resp) =
+                    ui.allocate_exact_size(vec2(84.0, 28.0), Sense::click());
+                let retry_bg = if retry_resp.hovered() {
+                    Color32::from_rgb(0xd9, 0xaa, 0x32)
+                } else {
+                    Color32::from_rgb(0xc9, 0x9a, 0x26)
+                };
+                ui.painter()
+                    .rect_filled(retry_rect, CornerRadius::same(6), retry_bg);
+                ui.painter().text(
+                    retry_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Retry",
+                    egui::FontId::proportional(12.0),
+                    Color32::from_rgb(0x14, 0x14, 0x16),
+                );
+                if retry_resp.clicked() {
+                    action = InstallingCardAction::Retry;
+                }
+                ui.add_space(6.0);
+            } else {
+                ui.add_space(10.0);
+            }
             let (cancel_rect, cancel_resp) =
                 ui.allocate_exact_size(vec2(84.0, 28.0), Sense::click());
             let cancel_bg = if cancel_resp.hovered() {
@@ -3558,7 +3722,7 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
                 Color32::from_rgb(0xf0, 0xed, 0xe6),
             );
             if cancel_resp.clicked() {
-                cancel_clicked = true;
+                action = InstallingCardAction::Cancel;
             }
         });
     });
@@ -3593,11 +3757,15 @@ fn render_installing_card(ui: &mut Ui, job: &InstallJob, width: f32, cover_h: f3
                 vec2(fill_w.max(5.0).min(bar_rect.width()), bar_h),
             ),
             CornerRadius::same(3),
-            Color32::from_rgb(0xc9, 0x9a, 0x26),
+            if is_failed {
+                Color32::from_rgb(0x96, 0x44, 0x3a)
+            } else {
+                Color32::from_rgb(0xc9, 0x9a, 0x26)
+            },
         );
     }
 
-    cancel_clicked
+    action
 }
 
 pub(crate) fn modal_backdrop_and_offset(ctx: &egui::Context, id: &str) -> f32 {

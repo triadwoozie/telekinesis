@@ -1,4 +1,4 @@
-use crate::widgets::install_verbs::format_install_verb_animated;
+use crate::widgets::install_verbs::{format_eta, format_install_verb_animated, sanitize_mbps};
 use crate::widgets::spoon_anim::render_spoon_widget;
 use crate::{icons, theme};
 use eframe::egui::{
@@ -44,18 +44,31 @@ pub fn step_info_for_stage(stage: InstallStage) -> PipelineStepInfo {
 
 /// Formats the step-specific footer metric readout for the bottom dock.
 pub fn format_dock_footer_metric(job: &InstallJob) -> String {
+    if job.stage == InstallStage::Failed {
+        return job
+            .error_message
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Setup failed — click Retry to resume")
+            .to_string();
+    }
     let step = step_info_for_stage(job.stage);
     match step.step_index {
         1 => {
+            let dl = sanitize_mbps(job.download_mbps);
+            let eta_part = job
+                .eta_seconds
+                .map(|s| format!(" · {}", format_eta(s)))
+                .unwrap_or_default();
             if job.total_bytes > 0 {
                 format!(
-                    "Downloaded {} / {} · {:.1} MB/s",
+                    "Downloaded {} / {} · {:.1} MB/s{eta_part}",
                     format_bytes(job.downloaded_bytes),
                     format_bytes(job.total_bytes),
-                    job.download_mbps
+                    dl
                 )
             } else {
-                format!("Downloaded {:.1} MB/s", job.download_mbps)
+                format!("Downloaded {:.1} MB/s{eta_part}", dl)
             }
         }
         2 => {
@@ -115,6 +128,8 @@ pub enum BottomDockAction {
     Pause(String),
     Resume(String),
     Cancel(String),
+    Retry(String),
+    Dismiss(String),
 }
 
 pub fn render_bottom_dock(
@@ -238,7 +253,9 @@ pub fn render_bottom_dock(
                         theme::ACCENT_TELEMETRY,
                     );
                     let pill_w = step_galley.size().x + 18.0;
-                    let controls_w = pill_w + 8.0 + 24.0 + 8.0 + 24.0;
+                    let is_failed = job.stage == InstallStage::Failed;
+                    let action_btn_w = if is_failed { 56.0 } else { 24.0 };
+                    let controls_w = pill_w + 8.0 + action_btn_w + 8.0 + 24.0;
                     let title_max_w = (row1_rect.width() - controls_w - 10.0).max(80.0);
 
                     let title_area = Rect::from_min_max(
@@ -286,9 +303,12 @@ pub fn render_bottom_dock(
                         pos2(row1_rect.max.x - 12.0, row1_rect.center().y),
                         vec2(24.0, 24.0),
                     );
-                    let pause_rect = Rect::from_center_size(
-                        pos2(cancel_rect.min.x - 8.0 - 12.0, row1_rect.center().y),
-                        vec2(24.0, 24.0),
+                    let pause_rect = Rect::from_min_max(
+                        pos2(
+                            cancel_rect.min.x - 8.0 - action_btn_w,
+                            row1_rect.center().y - 12.0,
+                        ),
+                        pos2(cancel_rect.min.x - 8.0, row1_rect.center().y + 12.0),
                     );
                     let pill_rect = Rect::from_min_max(
                         pos2(pause_rect.min.x - 8.0 - pill_w, row1_rect.center().y - 10.0),
@@ -321,31 +341,52 @@ pub fn render_bottom_dock(
                         ui.id().with(("dock_pause", &job.job_id)),
                         Sense::click(),
                     );
-                    let pause_bg = if pause_resp.hovered() {
-                        theme::CONTROL_HOVER
-                    } else {
-                        Color32::from_rgb(0x28, 0x29, 0x2e)
-                    };
-                    ui.painter()
-                        .circle_filled(pause_rect.center(), 12.0, pause_bg);
-                    icons::paint_glyph(
-                        ui.painter(),
-                        pause_rect.center(),
-                        if job.stage == InstallStage::Paused {
-                            icons::PLAY
+                    if is_failed {
+                        let retry_bg = if pause_resp.hovered() {
+                            Color32::from_rgb(0xd9, 0xaa, 0x32)
                         } else {
-                            icons::PAUSE
-                        },
-                        12.0,
-                        theme::TEXT_PRIMARY,
-                    );
-                    if pause_resp.clicked() {
-                        interacted_button = true;
-                        action = if job.stage == InstallStage::Paused {
-                            BottomDockAction::Resume(job.job_id.clone())
-                        } else {
-                            BottomDockAction::Pause(job.job_id.clone())
+                            Color32::from_rgb(0xc9, 0x9a, 0x26)
                         };
+                        ui.painter()
+                            .rect_filled(pause_rect, CornerRadius::same(6), retry_bg);
+                        ui.painter().text(
+                            pause_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "Retry",
+                            FontId::proportional(11.5),
+                            Color32::from_rgb(0x14, 0x14, 0x16),
+                        );
+                        if pause_resp.clicked() {
+                            interacted_button = true;
+                            action = BottomDockAction::Retry(job.job_id.clone());
+                        }
+                    } else {
+                        let pause_bg = if pause_resp.hovered() {
+                            theme::CONTROL_HOVER
+                        } else {
+                            Color32::from_rgb(0x28, 0x29, 0x2e)
+                        };
+                        ui.painter()
+                            .circle_filled(pause_rect.center(), 12.0, pause_bg);
+                        icons::paint_glyph(
+                            ui.painter(),
+                            pause_rect.center(),
+                            if job.stage == InstallStage::Paused {
+                                icons::PLAY
+                            } else {
+                                icons::PAUSE
+                            },
+                            12.0,
+                            theme::TEXT_PRIMARY,
+                        );
+                        if pause_resp.clicked() {
+                            interacted_button = true;
+                            action = if job.stage == InstallStage::Paused {
+                                BottomDockAction::Resume(job.job_id.clone())
+                            } else {
+                                BottomDockAction::Pause(job.job_id.clone())
+                            };
+                        }
                     }
 
                     let cancel_resp = ui.interact(
@@ -369,7 +410,11 @@ pub fn render_bottom_dock(
                     );
                     if cancel_resp.clicked() {
                         interacted_button = true;
-                        action = BottomDockAction::Cancel(job.job_id.clone());
+                        action = if is_failed {
+                            BottomDockAction::Dismiss(job.job_id.clone())
+                        } else {
+                            BottomDockAction::Cancel(job.job_id.clone())
+                        };
                     }
 
                     // Middle Row (8px gap): 8px capsule progress bar
@@ -637,6 +682,7 @@ mod tests {
             total_bytes: 2 * 1024 * 1024 * 1024,
             download_mbps: 12.5,
             upload_mbps: 0.0,
+            eta_seconds: None,
             verified_archives: 3,
             total_archives: 5,
         };

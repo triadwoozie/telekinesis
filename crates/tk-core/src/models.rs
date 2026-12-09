@@ -221,6 +221,8 @@ pub struct InstallJob {
     #[serde(default)]
     pub upload_mbps: f32,
     #[serde(default)]
+    pub eta_seconds: Option<u64>,
+    #[serde(default)]
     pub verified_archives: usize,
     #[serde(default)]
     pub total_archives: usize,

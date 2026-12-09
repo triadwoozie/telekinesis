@@ -56,16 +56,43 @@ pub fn ping_pong_ellipsis(elapsed_secs: f64) -> &'static str {
 }
 
 /// Formats the rotating stage verb with animated ping-pong trailing dots when active.
+/// Terminal stages (`Completed`, `Cancelled`, `Failed`) remain static without trailing dots.
 pub fn format_install_verb_animated(
     stage: InstallStage,
     elapsed_secs: f64,
     active: bool,
 ) -> String {
     let verb = install_status_verb(stage, elapsed_secs);
+    if matches!(
+        stage,
+        InstallStage::Completed | InstallStage::Cancelled | InstallStage::Failed
+    ) {
+        return verb.to_string();
+    }
     if active {
         format!("{verb}{}", ping_pong_ellipsis(elapsed_secs))
     } else {
         format!("{verb}...")
+    }
+}
+
+/// Clamps tiny/negative-zero throughput values (`|v| < 0.05` or non-finite) to `+0.0`.
+pub fn sanitize_mbps(val: f32) -> f32 {
+    if !val.is_finite() || val.abs() < 0.05 {
+        0.0
+    } else {
+        val
+    }
+}
+
+/// Formats a remaining-time estimate (`"42s left"`, `"4m 12s left"`, `"1h 23m left"`).
+pub fn format_eta(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s left")
+    } else if secs < 3600 {
+        format!("{}m {}s left", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m left", secs / 3600, (secs % 3600) / 60)
     }
 }
 
@@ -124,5 +151,23 @@ mod tests {
             format_install_verb_animated(InstallStage::Downloading, 0.50, true),
             "Divining.."
         );
+        assert_eq!(
+            format_install_verb_animated(InstallStage::Failed, 0.50, true),
+            "Failed"
+        );
+        assert_eq!(
+            format_install_verb_animated(InstallStage::Completed, 0.50, false),
+            "Manifested"
+        );
+    }
+
+    #[test]
+    fn sanitize_mbps_and_format_eta_work() {
+        assert_eq!(format!("{:.1}", sanitize_mbps(-0.0001)), "0.0");
+        assert_eq!(format!("{:.1}", sanitize_mbps(-0.04)), "0.0");
+        assert_eq!(format!("{:.1}", sanitize_mbps(1.34)), "1.3");
+        assert_eq!(format_eta(42), "42s left");
+        assert_eq!(format_eta(252), "4m 12s left");
+        assert_eq!(format_eta(4980), "1h 23m left");
     }
 }
