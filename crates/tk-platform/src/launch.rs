@@ -251,12 +251,14 @@ pub fn build_repack_setup_plan(
     #[cfg(target_os = "windows")]
     {
         let _ = (prefix_dir, ge_proton_dir, ram_cap_mb);
+        let log_path = working_dir.join("setup.log");
         let silent_args = vec![
             "/VERYSILENT".to_string(),
             "/SUPPRESSMSGBOXES".to_string(),
             "/NORESTART".to_string(),
             "/SP-".to_string(),
             format!("/DIR={}", install_dir.to_string_lossy()),
+            format!("/LOG={}", log_path.to_string_lossy()),
         ];
         LaunchPlan {
             program: setup_exe.to_string_lossy().to_string(),
@@ -268,12 +270,14 @@ pub fn build_repack_setup_plan(
 
     #[cfg(not(target_os = "windows"))]
     {
+        let log_path = working_dir.join("setup.log");
         let silent_args = vec![
             "/VERYSILENT".to_string(),
             "/SUPPRESSMSGBOXES".to_string(),
             "/NORESTART".to_string(),
             "/SP-".to_string(),
             format!("/DIR={}", posix_to_wine_z_path(install_dir)),
+            format!("/LOG={}", posix_to_wine_z_path(&log_path)),
         ];
         let mut envs = vec![
             (

@@ -411,3 +411,46 @@ pub fn collect_new_lnk_targets(
         .map(|s| s.target_path)
         .collect()
 }
+
+/// Recursively computes the total byte size of all files under `dir`.
+pub fn dir_total_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Validates that `setup.exe` unpacked a plausible amount of data relative to
+/// `downloaded_bytes`, catching silent `ISDone.dll` / `unarc` aborts.
+pub fn check_unpacked_size_ok(unpacked_bytes: u64, downloaded_bytes: u64) -> Result<(), String> {
+    if downloaded_bytes > 100 * 1024 * 1024 && unpacked_bytes < 50 * 1024 * 1024 {
+        return Err(format!(
+            "only unpacked {} of {} — archive extraction aborted",
+            crate::classifier::format_bytes(unpacked_bytes),
+            crate::classifier::format_bytes(downloaded_bytes),
+        ));
+    }
+    if downloaded_bytes > 0 {
+        let min_expected = (downloaded_bytes as f64 * 0.70) as u64;
+        if unpacked_bytes < min_expected {
+            return Err(format!(
+                "only unpacked {} of {} — archive extraction aborted",
+                crate::classifier::format_bytes(unpacked_bytes),
+                crate::classifier::format_bytes(downloaded_bytes),
+            ));
+        }
+    }
+    Ok(())
+}

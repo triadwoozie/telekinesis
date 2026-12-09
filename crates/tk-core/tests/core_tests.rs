@@ -1710,3 +1710,26 @@ fn fallback_executable_scoring_excludes_x3_and_patch_helpers_and_strips_repack_t
         .expect("main executable should be selected");
     assert_eq!(picked.path, main_exe);
 }
+
+#[test]
+fn partial_unpack_size_guard_rejects_stub_extraction() {
+    use tk_core::detect::{check_unpacked_size_ok, dir_total_bytes};
+
+    // 2.4 GB downloaded, only 2.9 MB unpacked -> must fail
+    let err = check_unpacked_size_ok(2_900_000, 2_400_000_000)
+        .expect_err("2.9 MB unpacked from 2.4 GB download must be rejected");
+    assert!(err.contains("archive extraction aborted"));
+
+    // 500 MB downloaded, 200 MB unpacked (< 70%) -> must fail
+    assert!(check_unpacked_size_ok(200 * 1024 * 1024, 500 * 1024 * 1024).is_err());
+
+    // 500 MB downloaded, 450 MB unpacked (>= 70%) -> ok
+    assert!(check_unpacked_size_ok(450 * 1024 * 1024, 500 * 1024 * 1024).is_ok());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sub = tmp.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(tmp.path().join("a.bin"), vec![0u8; 1024]).unwrap();
+    std::fs::write(sub.join("b.bin"), vec![0u8; 2048]).unwrap();
+    assert_eq!(dir_total_bytes(tmp.path()), 3072);
+}

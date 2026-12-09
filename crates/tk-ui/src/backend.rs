@@ -3740,6 +3740,12 @@ async fn run_install_pipeline(
         let _ = std::fs::create_dir_all(&job.install_dir);
         if !prefix_dir.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(&prefix_dir);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let user_dir = prefix_dir.join("pfx/drive_c/users/steamuser");
+                let _ = std::fs::create_dir_all(user_dir.join("Temp"));
+                let _ = std::fs::create_dir_all(user_dir.join("AppData/Local/Temp"));
+            }
         }
         let plan = build_repack_setup_plan(
             &setup_exe,
@@ -3810,7 +3816,30 @@ async fn run_install_pipeline(
                     })
                     .await;
             }
-            let msg = format!("Setup failed: {e}");
+            let log_tail = read_setup_log_tail(&setup_exe);
+            let msg = if log_tail.is_empty() {
+                format!("Setup failed: {e}")
+            } else {
+                format!("Setup failed: {e} ({log_tail})")
+            };
+            job.stage = InstallStage::Failed;
+            job.error_message = Some(msg.clone());
+            job.status_text = msg;
+            job.updated_at = unix_now();
+            update_job(&job, &db, &tx, &ctx).await;
+            return;
+        }
+
+        let unpacked_bytes = tk_core::detect::dir_total_bytes(&job.install_dir);
+        if let Err(size_err) =
+            tk_core::detect::check_unpacked_size_ok(unpacked_bytes, job.downloaded_bytes)
+        {
+            let log_tail = read_setup_log_tail(&setup_exe);
+            let msg = if log_tail.is_empty() {
+                format!("Setup exited 0 but {size_err}")
+            } else {
+                format!("Setup exited 0 but {size_err} ({log_tail})")
+            };
             job.stage = InstallStage::Failed;
             job.error_message = Some(msg.clone());
             job.status_text = msg;
@@ -4568,6 +4597,34 @@ fn cleanup_job_staging_and_torrents(job: &InstallJob, paths: &AppPaths, settings
 
 fn is_high_res_banner(path: Option<&std::path::Path>) -> bool {
     path.is_some_and(|p| image::image_dimensions(p).is_ok_and(|(w, _)| w >= 400))
+}
+
+fn read_setup_log_tail(setup_exe: &std::path::Path) -> String {
+    let Some(dir) = setup_exe.parent() else {
+        return String::new();
+    };
+    let log_path = dir.join("setup.log");
+    let Ok(raw) = std::fs::read(&log_path) else {
+        return String::new();
+    };
+    let text = if raw.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(6);
+    lines[start..].join(" | ")
 }
 
 fn unix_now() -> i64 {
