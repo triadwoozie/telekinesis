@@ -304,6 +304,7 @@ impl Database {
                 downloaded_bytes: 0,
                 total_bytes: 0,
                 download_mbps: 0.0,
+                upload_mbps: 0.0,
                 verified_archives: 0,
                 total_archives: 0,
             })

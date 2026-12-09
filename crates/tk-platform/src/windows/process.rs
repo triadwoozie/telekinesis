@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, PWSTR};
 
 fn to_wide_null(s: &OsStr) -> Vec<u16> {
@@ -161,7 +161,7 @@ pub fn run_elevated_setup_and_wait(
             PCWSTR(params_wide.as_ptr())
         },
         lpDirectory: PCWSTR(dir_wide.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        nShow: SW_HIDE.0,
         ..Default::default()
     };
 

@@ -219,6 +219,8 @@ pub struct InstallJob {
     #[serde(default)]
     pub download_mbps: f32,
     #[serde(default)]
+    pub upload_mbps: f32,
+    #[serde(default)]
     pub verified_archives: usize,
     #[serde(default)]
     pub total_archives: usize,

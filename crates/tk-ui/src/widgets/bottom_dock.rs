@@ -49,13 +49,13 @@ pub fn format_dock_footer_metric(job: &InstallJob) -> String {
         1 => {
             if job.total_bytes > 0 {
                 format!(
-                    "Downloaded  {} / {}  ·  {:.1} MB/s",
+                    "Downloaded {} / {} · {:.1} MB/s",
                     format_bytes(job.downloaded_bytes),
                     format_bytes(job.total_bytes),
                     job.download_mbps
                 )
             } else {
-                format!("Downloaded  {:.1} MB/s", job.download_mbps)
+                format!("Downloaded {:.1} MB/s", job.download_mbps)
             }
         }
         2 => {
@@ -157,14 +157,14 @@ pub fn render_bottom_dock(
             let (card_rect, card_resp) =
                 ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
             let radius = CornerRadius::same(14);
-            let alpha = (0.96 * 255.0 * dock_t).round() as u8;
+            let alpha = (255.0 * dock_t).round() as u8;
             let p = ui.painter();
 
-            // Surface #1e1f22 (0.96 alpha) + top ambient wash clipped strictly inside CornerRadius::same(14)
+            // Solid opaque surface #1c1d20 + subtle top rim clipped inside CornerRadius::same(14)
             p.rect_filled(
                 card_rect,
                 radius,
-                Color32::from_rgba_unmultiplied(0x1e, 0x1f, 0x22, alpha),
+                Color32::from_rgba_unmultiplied(0x1c, 0x1d, 0x20, alpha),
             );
             let wash_rect = Rect::from_min_max(
                 card_rect.min,
@@ -636,6 +636,7 @@ mod tests {
             downloaded_bytes: 1024 * 1024 * 1024,
             total_bytes: 2 * 1024 * 1024 * 1024,
             download_mbps: 12.5,
+            upload_mbps: 0.0,
             verified_archives: 3,
             total_archives: 5,
         };

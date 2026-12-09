@@ -644,7 +644,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             }
                         }
 
-                        let (has_active_job, live_dl_mbps) = {
+                        let (has_active_job, live_dl_mbps, live_write_mbps, live_ul_mbps) = {
                             let guard = db_tel.lock().await;
                             let jobs = guard.list_jobs().unwrap_or_default();
                             let active = jobs.iter().any(|j| {
@@ -664,7 +664,22 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .filter(|j| j.stage == InstallStage::Downloading)
                                 .map(|j| j.download_mbps)
                                 .sum();
-                            (active, dl)
+                            let wr: f32 = jobs
+                                .iter()
+                                .filter(|j| {
+                                    matches!(
+                                        j.stage,
+                                        InstallStage::VerifyingBins | InstallStage::UnpackingRepack
+                                    )
+                                })
+                                .map(|j| j.download_mbps)
+                                .sum();
+                            let ul: f32 = jobs
+                                .iter()
+                                .filter(|j| j.stage == InstallStage::Downloading)
+                                .map(|j| j.upload_mbps)
+                                .sum();
+                            (active, dl, wr, ul)
                         };
                         awake_guard.set_active(settings_now.keep_screen_awake && has_active_job);
 
@@ -676,8 +691,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                         let _ = tx_tel
                             .send(UiEvent::TelemetryTick {
                                 download_mbps: live_dl_mbps,
-                                write_mbps: 0.0,
-                                upload_mbps: 0.0,
+                                write_mbps: live_write_mbps,
+                                upload_mbps: live_ul_mbps,
                                 total_ram_mb,
                                 avail_ram_mb,
                                 cpu_usage_pct,
@@ -786,6 +801,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 downloaded_bytes: 0,
                                 total_bytes: 0,
                                 download_mbps: 0.0,
+                                upload_mbps: 0.0,
                                 verified_archives: 0,
                                 total_archives: 0,
                             };
@@ -3352,6 +3368,7 @@ async fn run_install_pipeline(
                     job.downloaded_bytes = tel.downloaded_bytes;
                     job.total_bytes = tel.total_bytes;
                     job.download_mbps = ema_dl_mbps;
+                    job.upload_mbps = tel.upload_mbps;
                     job.status_text = format!(
                         "Downloading ({:.1}%) · {:.1} MB/s",
                         tel.progress * 100.0,
@@ -3596,6 +3613,10 @@ async fn run_install_pipeline(
         };
         let lnk_before = tk_core::detect::snapshot_lnk_files(&lnk_dirs);
 
+        let _ = std::fs::create_dir_all(&job.install_dir);
+        if !prefix_dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(&prefix_dir);
+        }
         let plan = build_repack_setup_plan(
             &setup_exe,
             &job.install_dir,
@@ -3615,21 +3636,41 @@ async fn run_install_pipeline(
             .unwrap_or_else(|e| Err(tk_platform::PlatformError::CommandFailed(e.to_string())))
         };
         #[cfg(not(target_os = "windows"))]
-        let setup_res = std::process::Command::new(&plan.program)
-            .args(&plan.args)
-            .envs(plan.envs)
-            .current_dir(setup_exe.parent().unwrap_or(&plan.working_dir))
-            .status()
-            .map_err(|e| tk_platform::PlatformError::CommandFailed(e.to_string()))
-            .and_then(|st| {
-                if st.success() {
-                    Ok(())
-                } else {
+        let setup_res = {
+            let out = tokio::process::Command::new(&plan.program)
+                .args(&plan.args)
+                .envs(plan.envs)
+                .env("PULSE_SERVER", "unix:/nonexistent")
+                .env("PIPEWIRE_RUNTIME_DIR", "/nonexistent")
+                .env("PIPEWIRE_REMOTE", "nonexistent")
+                .env("ALSA_CONFIG_PATH", "/nonexistent")
+                .current_dir(setup_exe.parent().unwrap_or(&plan.working_dir))
+                .output()
+                .await
+                .map_err(|e| tk_platform::PlatformError::CommandFailed(e.to_string()));
+            match out {
+                Ok(o) if o.status.success() => Ok(()),
+                Ok(o) => {
+                    let stderr_tail = String::from_utf8_lossy(&o.stderr);
+                    let stdout_tail = String::from_utf8_lossy(&o.stdout);
+                    let combined = format!("{stdout_tail}\n{stderr_tail}");
+                    let tail: String = combined
+                        .chars()
+                        .rev()
+                        .take(500)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
                     Err(tk_platform::PlatformError::CommandFailed(format!(
-                        "setup.exe exited with status {st}"
+                        "setup.exe exited with status {} ({})",
+                        o.status,
+                        tail.trim()
                     )))
                 }
-            });
+                Err(e) => Err(e),
+            }
+        };
         if let Err(e) = setup_res {
             let alerts = DefenderManager::query_quarantine_alerts(&[
                 job.staging_dir.as_path(),
@@ -4271,6 +4312,7 @@ async fn reinstall_game_task(
         downloaded_bytes: 0,
         total_bytes: 0,
         download_mbps: 0.0,
+        upload_mbps: 0.0,
         verified_archives: 0,
         total_archives: 0,
     };

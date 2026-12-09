@@ -229,6 +229,13 @@ pub fn build_game_launch_plan_with_linuwux(
 }
 
 /// Builds the headless `setup.exe` invocation plan for FitGirl repacks.
+#[cfg(not(target_os = "windows"))]
+fn posix_to_wine_z_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_start_matches('/');
+    format!("Z:\\{}", trimmed.replace('/', "\\"))
+}
+
 pub fn build_repack_setup_plan(
     setup_exe: &Path,
     install_dir: &Path,
@@ -241,16 +248,16 @@ pub fn build_repack_setup_plan(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| install_dir.to_path_buf());
 
-    let silent_args = vec![
-        "/VERYSILENT".to_string(),
-        "/SUPPRESSMSGBOXES".to_string(),
-        "/NORESTART".to_string(),
-        format!("/DIR={}", install_dir.to_string_lossy()),
-    ];
-
     #[cfg(target_os = "windows")]
     {
         let _ = (prefix_dir, ge_proton_dir, ram_cap_mb);
+        let silent_args = vec![
+            "/VERYSILENT".to_string(),
+            "/SUPPRESSMSGBOXES".to_string(),
+            "/NORESTART".to_string(),
+            "/SP-".to_string(),
+            format!("/DIR={}", install_dir.to_string_lossy()),
+        ];
         LaunchPlan {
             program: setup_exe.to_string_lossy().to_string(),
             args: silent_args,
@@ -261,12 +268,34 @@ pub fn build_repack_setup_plan(
 
     #[cfg(not(target_os = "windows"))]
     {
+        let silent_args = vec![
+            "/VERYSILENT".to_string(),
+            "/SUPPRESSMSGBOXES".to_string(),
+            "/NORESTART".to_string(),
+            "/SP-".to_string(),
+            format!("/DIR={}", posix_to_wine_z_path(install_dir)),
+        ];
         let mut envs = vec![
             (
                 "WINEPREFIX".to_string(),
                 prefix_dir.join("pfx").to_string_lossy().to_string(),
             ),
-            ("GAMEID".to_string(), "umu-0".to_string()),
+            ("GAMEID".to_string(), "umu-default".to_string()),
+            (
+                "WINEDLLOVERRIDES".to_string(),
+                concat!(
+                    "winemenubuilder.exe=d;mshtml=d;winebrowser.exe=d;",
+                    "winepulse.drv=d;winealsa.drv=d;",
+                    "QuickSFV.exe=d;quicksfv.exe=d;",
+                    "dxwebsetup.exe=d;dxwsetup.exe=d;DXSETUP.exe=d;dxsetup.exe=d;",
+                    "vcredist_x86.exe=d;vcredist_x64.exe=d;",
+                    "VC_redist.x86.exe=d;VC_redist.x64.exe=d;",
+                    "vc_redist.x86.exe=d;vc_redist.x64.exe=d;",
+                    "dotNetFx40_Full_setup.exe=d;NDP452-KB2901907-x86-x64-AllOS-ENU.exe=d"
+                )
+                .to_string(),
+            ),
+            ("SDL_AUDIODRIVER".to_string(), "dummy".to_string()),
         ];
         if let Some(proton) = ge_proton_dir {
             envs.push((
@@ -278,14 +307,34 @@ pub fn build_repack_setup_plan(
             envs.push(("TELEKINESIS_RAM_CAP_MB".to_string(), mb.to_string()));
         }
 
-        let mut args = vec![setup_exe.to_string_lossy().to_string()];
-        args.extend(silent_args);
+        let has_gamescope = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|dir| dir.join("gamescope").is_file()))
+            .unwrap_or(false);
 
-        LaunchPlan {
-            program: "umu-run".to_string(),
-            args,
-            envs,
-            working_dir,
+        if has_gamescope {
+            let mut args = vec![
+                "--backend".to_string(),
+                "headless".to_string(),
+                "--".to_string(),
+                "umu-run".to_string(),
+                setup_exe.to_string_lossy().to_string(),
+            ];
+            args.extend(silent_args);
+            LaunchPlan {
+                program: "gamescope".to_string(),
+                args,
+                envs,
+                working_dir,
+            }
+        } else {
+            let mut args = vec![setup_exe.to_string_lossy().to_string()];
+            args.extend(silent_args);
+            LaunchPlan {
+                program: "umu-run".to_string(),
+                args,
+                envs,
+                working_dir,
+            }
         }
     }
 }
