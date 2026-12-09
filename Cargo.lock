@@ -6269,7 +6269,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tk-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "directories",
  "image",
@@ -6292,7 +6292,7 @@ dependencies = [
 
 [[package]]
 name = "tk-installer"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "eframe",
  "egui 0.34.3",
@@ -6307,7 +6307,7 @@ dependencies = [
 
 [[package]]
 name = "tk-platform"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "flate2",
  "libc",
@@ -6330,7 +6330,7 @@ dependencies = [
 
 [[package]]
 name = "tk-torrent"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "anyhow",
  "librqbit",
@@ -6344,7 +6344,7 @@ dependencies = [
 
 [[package]]
 name = "tk-ui"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "eframe",
  "egui 0.34.3",
