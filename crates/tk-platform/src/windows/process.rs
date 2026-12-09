@@ -2,11 +2,15 @@ use crate::error::PlatformError;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 
 fn to_wide_null(s: &OsStr) -> Vec<u16> {
@@ -125,4 +129,73 @@ pub fn spawn_win32_process(
 
         Ok(pid)
     }
+}
+
+/// Launches `program` (such as FitGirl / Inno Setup `setup.exe`) with Windows UAC elevation
+/// via `ShellExecuteExW` (`lpVerb = "runas"`, `SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC`),
+/// waits for completion, closes `hProcess`, and returns an error on UAC cancellation or
+/// non-zero exit code.
+pub fn run_elevated_setup_and_wait(
+    program: &Path,
+    args: &[String],
+    working_dir: &Path,
+) -> Result<(), PlatformError> {
+    let verb_wide = to_wide_null(OsStr::new("runas"));
+    let file_wide = to_wide_null(program.as_os_str());
+    let params_str: String = args
+        .iter()
+        .map(|a| quote_win32_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let params_wide = to_wide_null(OsStr::new(&params_str));
+    let dir_wide = to_wide_null(working_dir.as_os_str());
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb_wide.as_ptr()),
+        lpFile: PCWSTR(file_wide.as_ptr()),
+        lpParameters: if args.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(params_wide.as_ptr())
+        },
+        lpDirectory: PCWSTR(dir_wide.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+
+    unsafe {
+        if let Err(err) = ShellExecuteExW(&mut sei) {
+            let last_err = GetLastError();
+            if last_err == ERROR_CANCELLED {
+                return Err(PlatformError::CommandFailed(
+                    "UAC elevation was cancelled by the user".to_string(),
+                ));
+            }
+            return Err(PlatformError::CommandFailed(format!(
+                "ShellExecuteExW failed: {err}"
+            )));
+        }
+
+        if sei.hProcess.is_invalid() {
+            return Err(PlatformError::CommandFailed(
+                "ShellExecuteExW succeeded without returning a process handle".to_string(),
+            ));
+        }
+
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        let mut exit_code = 0u32;
+        let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+        let _ = CloseHandle(sei.hProcess);
+
+        if exit_code != 0 {
+            return Err(PlatformError::CommandFailed(format!(
+                "{} exited with code {exit_code}",
+                program.display()
+            )));
+        }
+    }
+
+    Ok(())
 }

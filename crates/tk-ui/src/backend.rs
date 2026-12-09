@@ -325,6 +325,13 @@ pub enum UiEvent {
         exclusions: Vec<DefenderExclusionRecord>,
         alerts: Vec<QuarantineAlert>,
     },
+    LaunchFailed {
+        game_id: String,
+        error: String,
+    },
+    LaunchCleared {
+        game_id: String,
+    },
     #[cfg(target_os = "linux")]
     CpuidAuditLoaded {
         report: CpuidAuditReport,
@@ -1026,8 +1033,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             if let Some(tid) = active_torrents.lock().await.remove(&job_id)
                                 && let Some(ref engine) = torrent_engine
                             {
-                                // Preserve downloaded .bin / torrent files in staging so re-adding resumes
-                                let _ = engine.delete_torrent(tid, false).await;
+                                let _ = engine.delete_torrent(tid, true).await;
                             }
                             let g = db.lock().await;
                             let job_opt = g
@@ -1036,23 +1042,26 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .into_iter()
                                 .find(|j| j.job_id == job_id);
                             if let Some(job) = job_opt {
-                                let settings = {
-        let g = db.lock().await;
-        g.load_settings(Settings::with_defaults(
-            paths.default_games_dir.clone(),
-            paths.staging_dir.clone(),
-        ))
-        .unwrap_or_else(|_| {
-            Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
-        })
-    };
-    let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+                                let settings = g
+                                    .load_settings(Settings::with_defaults(
+                                        paths.default_games_dir.clone(),
+                                        paths.staging_dir.clone(),
+                                    ))
+                                    .unwrap_or_else(|_| {
+                                        Settings::with_defaults(
+                                            paths.default_games_dir.clone(),
+                                            paths.staging_dir.clone(),
+                                        )
+                                    });
+                                let roots = paths
+                                    .managed_cleanup_roots_with_games(&settings.default_install_dir);
                                 if job.created_install_dir {
                                     let _ = safe_delete_managed_dir(&job.install_dir, &roots);
                                 }
                                 if let Some(ref pfx) = job.created_prefix_path {
                                     let _ = safe_delete_managed_dir(pfx, &roots);
                                 }
+                                cleanup_job_staging_and_torrents(&job, &paths, &settings);
                                 let _ = g.remove_defender_exclusions_by_owner(&job_id);
                                 let _ = g.delete_job(&job_id);
                                 let games = g.list_games().unwrap_or_default();
@@ -1063,10 +1072,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 let stats = compute_prefix_stats(&paths, &games);
                                 let _ = event_tx.send(UiEvent::PrefixStatsLoaded(stats)).await;
                                 let _ = event_tx
-                                    .send(UiEvent::Toast(
-                                        "Install cancelled (partial files cached in staging)"
-                                            .to_string(),
-                                    ))
+                                    .send(UiEvent::Toast("Install cancelled and temporary files removed".to_string()))
                                     .await;
                                 ctx.request_repaint();
                             }
@@ -1902,7 +1908,7 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     continue;
                                 }
 
-                                if !game.exe_path.exists() {
+                                if !game.exe_path.is_file() {
                                     let alerts = DefenderManager::query_quarantine_alerts(&[game
                                         .install_dir
                                         .as_path()]);
@@ -1918,6 +1924,19 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                             })
                                             .await;
                                     }
+                                    let err_msg = format!(
+                                        "Game executable not found: {}",
+                                        game.exe_path.display()
+                                    );
+                                    let _ = event_tx
+                                        .send(UiEvent::LaunchFailed {
+                                            game_id: game.game_id.clone(),
+                                            error: err_msg.clone(),
+                                        })
+                                        .await;
+                                    let _ = event_tx.send(UiEvent::Toast(err_msg)).await;
+                                    ctx.request_repaint();
+                                    continue;
                                 }
 
                                 #[cfg(target_os = "linux")]
@@ -1960,6 +1979,11 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                 .map_err(|e| e.to_string());
                                 match spawn_res {
                                     Ok((proc_handle, child)) => {
+                                        let _ = event_tx
+                                            .send(UiEvent::LaunchCleared {
+                                                game_id: game.game_id.clone(),
+                                            })
+                                            .await;
                                         let mut child_opt = Some(child);
                                         let (stop_tx, mut stop_rx) =
                                             tokio::sync::mpsc::channel::<()>(1);
@@ -2122,12 +2146,14 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         });
                                     }
                                     Err(e) => {
+                                        let err_msg = format!("Failed to launch {}: {e}", game.title);
                                         let _ = event_tx
-                                            .send(UiEvent::Toast(format!(
-                                                "Failed to launch {}: {e}",
-                                                game.title
-                                            )))
+                                            .send(UiEvent::LaunchFailed {
+                                                game_id: game.game_id.clone(),
+                                                error: err_msg.clone(),
+                                            })
                                             .await;
+                                        let _ = event_tx.send(UiEvent::Toast(err_msg)).await;
                                     }
                                 }
                                 ctx.request_repaint();
@@ -3303,13 +3329,32 @@ async fn run_install_pipeline(
                     );
 
                     // Incremental per-file MD5 check as individual files hit 100%
-                    let md5_rel = "MD5/fitgirl-bins.md5";
+                    let mut md5_base_dir = job.staging_dir.clone();
                     if manifest_entries.is_none()
-                        && job.staging_dir.join(md5_rel).exists()
-                        && let Ok(entries) = parse_fitgirl_md5_file(&job.staging_dir, md5_rel)
+                        && let Some(md5_file) =
+                            find_file_named(&job.staging_dir, "fitgirl-bins.md5", 3)
                     {
-                        job.total_archives = entries.len();
-                        manifest_entries = Some(entries);
+                        let base = md5_file
+                            .parent()
+                            .and_then(|p| {
+                                if p.file_name().is_some_and(|n| {
+                                    n.to_string_lossy().eq_ignore_ascii_case("md5")
+                                }) {
+                                    p.parent()
+                                } else {
+                                    Some(p)
+                                }
+                            })
+                            .unwrap_or(&job.staging_dir)
+                            .to_path_buf();
+                        if let Ok(rel_md5) = md5_file.strip_prefix(&base)
+                            && let Ok(entries) =
+                                parse_fitgirl_md5_file(&base, &rel_md5.to_string_lossy())
+                        {
+                            md5_base_dir = base;
+                            job.total_archives = entries.len();
+                            manifest_entries = Some(entries);
+                        }
                     }
                     if let Some(ref entries) = manifest_entries {
                         let _fp = TorrentEngine::read_file_progress(&handle);
@@ -3317,10 +3362,10 @@ async fn run_install_pipeline(
                             if verified_rel_paths.contains(rel) {
                                 continue;
                             }
-                            let full_p = job.staging_dir.join(rel);
+                            let full_p = md5_base_dir.join(rel);
                             if full_p.exists() && tel.finished {
                                 verified_rel_paths.insert(rel.clone());
-                                let base_c = job.staging_dir.clone();
+                                let base_c = md5_base_dir.clone();
                                 let rel_c = rel.clone();
                                 let hex_c = expected_hex.clone();
                                 md5_tasks.push(tokio::task::spawn_blocking(move || {
@@ -3475,8 +3520,21 @@ async fn run_install_pipeline(
     job.updated_at = unix_now();
     update_job(&job, &db, &tx, &ctx).await;
 
-    let setup_exe = job.staging_dir.join("setup.exe");
-    let shortcut_targets_after = if setup_exe.exists() {
+    let setup_exe = find_file_named(&job.staging_dir, "setup.exe", 3);
+    let Some(setup_exe) = setup_exe else {
+        let msg = format!(
+            "setup.exe not found in staging directory {}",
+            job.staging_dir.display()
+        );
+        job.stage = InstallStage::Failed;
+        job.error_message = Some(msg.clone());
+        job.status_text = msg;
+        job.updated_at = unix_now();
+        update_job(&job, &db, &tx, &ctx).await;
+        return;
+    };
+
+    let shortcut_targets_after = {
         let ge_dir = {
             let g = db.lock().await;
             g.list_runners()
@@ -3516,25 +3574,33 @@ async fn run_install_pipeline(
             job.ram_cap_mb,
         );
         #[cfg(target_os = "windows")]
-        let setup_res = tk_platform::windows::process::spawn_win32_process(
-            &PathBuf::from(&plan.program),
-            &plan.args,
-            &plan.working_dir,
-            &plan.envs,
-            true,
-            true,
-        )
-        .map(|_| ());
+        let setup_res = {
+            let prog = PathBuf::from(&plan.program);
+            let args = plan.args.clone();
+            let wdir = setup_exe.parent().unwrap_or(&job.staging_dir).to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                tk_platform::windows::process::run_elevated_setup_and_wait(&prog, &args, &wdir)
+            })
+            .await
+            .unwrap_or_else(|e| Err(tk_platform::PlatformError::CommandFailed(e.to_string())))
+        };
         #[cfg(not(target_os = "windows"))]
         let setup_res = std::process::Command::new(&plan.program)
             .args(&plan.args)
             .envs(plan.envs)
-            .current_dir(&plan.working_dir)
+            .current_dir(setup_exe.parent().unwrap_or(&plan.working_dir))
             .status()
-            .map(|_| ())
-            .map_err(|e| tk_platform::PlatformError::CommandFailed(e.to_string()));
+            .map_err(|e| tk_platform::PlatformError::CommandFailed(e.to_string()))
+            .and_then(|st| {
+                if st.success() {
+                    Ok(())
+                } else {
+                    Err(tk_platform::PlatformError::CommandFailed(format!(
+                        "setup.exe exited with status {st}"
+                    )))
+                }
+            });
         if let Err(e) = setup_res {
-            let _ = e;
             let alerts = DefenderManager::query_quarantine_alerts(&[
                 job.staging_dir.as_path(),
                 job.install_dir.as_path(),
@@ -3549,6 +3615,13 @@ async fn run_install_pipeline(
                     })
                     .await;
             }
+            let msg = format!("Setup failed: {e}");
+            job.stage = InstallStage::Failed;
+            job.error_message = Some(msg.clone());
+            job.status_text = msg;
+            job.updated_at = unix_now();
+            update_job(&job, &db, &tx, &ctx).await;
+            return;
         }
 
         let pfx_dir = prefix_dir.join("pfx");
@@ -3561,8 +3634,36 @@ async fn run_install_pipeline(
                 None
             },
         )
-    } else {
-        Vec::new()
+    };
+
+    job.stage = InstallStage::InstallingDependencies;
+    job.progress = 0.92;
+    job.status_text = "Inspecting PE imports and applying runtimes".to_string();
+    job.updated_at = unix_now();
+    update_job(&job, &db, &tx, &ctx).await;
+
+    let ranked_exe = tk_core::detect::select_repack_executable(
+        &job.install_dir,
+        &job.title,
+        &shortcut_targets_after,
+    );
+    let verified_exe = match ranked_exe {
+        Some(det) if det.path.is_file() => Some((det.path, det.pe_metadata)),
+        _ => find_primary_game_exe(&job.install_dir)
+            .filter(|(p, _)| p.is_file())
+            .map(|(p, meta)| (p, Some(meta))),
+    };
+    let Some((exe_path, pe_meta)) = verified_exe else {
+        let msg = format!(
+            "Setup exited without installing a game executable into {}",
+            job.install_dir.display()
+        );
+        job.stage = InstallStage::Failed;
+        job.error_message = Some(msg.clone());
+        job.status_text = msg;
+        job.updated_at = unix_now();
+        update_job(&job, &db, &tx, &ctx).await;
+        return;
     };
 
     let seed_allowed = job.seed_override.unwrap_or(settings.seed_after_install);
@@ -3577,29 +3678,8 @@ async fn run_install_pipeline(
                 Settings::with_defaults(paths.default_games_dir.clone(), paths.staging_dir.clone())
             })
         };
-        let roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
-        let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
-        let _ = scoped_remove_dir_all(&job.staging_dir, &root_refs);
+        cleanup_job_staging_and_torrents(&job, &paths, &settings);
     }
-
-    job.stage = InstallStage::InstallingDependencies;
-    job.progress = 0.92;
-    job.status_text = "Inspecting PE imports and applying runtimes".to_string();
-    job.updated_at = unix_now();
-    update_job(&job, &db, &tx, &ctx).await;
-
-    let ranked_exe = tk_core::detect::select_repack_executable(
-        &job.install_dir,
-        &job.title,
-        &shortcut_targets_after,
-    );
-    let (exe_path, pe_meta) = match ranked_exe {
-        Some(det) => (det.path, det.pe_metadata),
-        None => match find_primary_game_exe(&job.install_dir) {
-            Some((p, meta)) => (p, Some(meta)),
-            None => (job.install_dir.join("game.exe"), None),
-        },
-    };
     let working_dir = exe_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -4199,6 +4279,67 @@ async fn reinstall_game_task(
         selected_packs,
     )
     .await;
+}
+
+fn find_file_named(
+    root: &std::path::Path,
+    filename_lower: &str,
+    max_depth: usize,
+) -> Option<PathBuf> {
+    if !root.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && let Some(name) = p.file_name().and_then(|n| n.to_str())
+            && name.to_ascii_lowercase() == filename_lower
+        {
+            return Some(p);
+        } else if p.is_dir() && max_depth > 0 {
+            subdirs.push(p);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_file_named(&sub, filename_lower, max_depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn cleanup_job_staging_and_torrents(job: &InstallJob, paths: &AppPaths, settings: &Settings) {
+    let mut roots = paths.managed_cleanup_roots_with_games(&settings.default_install_dir);
+    let legacy_torrents = paths.data_dir.join("torrents");
+    let cache_torrents = paths.torrents_dir.clone();
+    roots.push(legacy_torrents.clone());
+    roots.push(cache_torrents.clone());
+    let root_refs: Vec<&std::path::Path> = roots.iter().map(PathBuf::as_path).collect();
+    let _ = scoped_remove_dir_all(&job.staging_dir, &root_refs);
+
+    if let Some(hash_name) = job.staging_dir.file_name() {
+        for base in [&legacy_torrents, &cache_torrents] {
+            let candidate = base.join(hash_name);
+            if candidate.is_dir() {
+                let _ = scoped_remove_dir_all(&candidate, &root_refs);
+            }
+        }
+    }
+    if !job.title.trim().is_empty() {
+        let sanitized = tk_core::paths::sanitize_game_dir_name(&job.title);
+        for base in [&legacy_torrents, &cache_torrents] {
+            let by_title = base.join(&job.title);
+            if by_title.is_dir() {
+                let _ = scoped_remove_dir_all(&by_title, &root_refs);
+            }
+            let by_sanitized = base.join(&sanitized);
+            if by_sanitized.is_dir() {
+                let _ = scoped_remove_dir_all(&by_sanitized, &root_refs);
+            }
+        }
+    }
 }
 
 fn is_high_res_banner(path: Option<&std::path::Path>) -> bool {

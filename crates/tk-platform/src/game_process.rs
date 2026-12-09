@@ -25,6 +25,14 @@ pub fn spawn_managed_game_process(
     prefix_path: Option<&Path>,
     runner_dir: Option<&Path>,
 ) -> Result<(RunningGameHandle, Child), PlatformError> {
+    let prog_path = Path::new(&plan.program);
+    if (cfg!(target_os = "windows") || prog_path.is_absolute()) && !prog_path.is_file() {
+        return Err(PlatformError::CommandFailed(format!(
+            "Executable not found: {}",
+            prog_path.display()
+        )));
+    }
+
     let mut cmd = std::process::Command::new(&plan.program);
     cmd.args(&plan.args);
     if !plan.working_dir.as_os_str().is_empty() && plan.working_dir.exists() {

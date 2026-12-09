@@ -222,6 +222,24 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             .spawn();
         }
     });
+    if let Some(launch_err) = app.launch_errors.get(&game.game_id) {
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(Color32::from_rgb(0x2a, 0x1b, 0x19))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x96, 0x44, 0x3a)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(launch_err)
+                            .size(11.5)
+                            .color(Color32::from_rgb(0xf0, 0xed, 0xe6)),
+                    )
+                    .wrap(),
+                );
+            });
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

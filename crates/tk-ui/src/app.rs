@@ -131,6 +131,7 @@ pub struct TelekinesisApp {
     pub(crate) defender_exclusions: Vec<DefenderExclusionRecord>,
     pub(crate) quarantine_alerts: Vec<QuarantineAlert>,
     pub(crate) defender_consent: Option<DefenderConsentState>,
+    pub(crate) launch_errors: HashMap<String, String>,
     #[cfg(target_os = "linux")]
     pub(crate) cpuid_audit: Option<CpuidAuditReport>,
     #[cfg(target_os = "linux")]
@@ -249,6 +250,7 @@ impl TelekinesisApp {
             defender_exclusions: Vec::new(),
             quarantine_alerts: Vec::new(),
             defender_consent: None,
+            launch_errors: HashMap::new(),
             #[cfg(target_os = "linux")]
             cpuid_audit: None,
             #[cfg(target_os = "linux")]
@@ -512,6 +514,12 @@ impl TelekinesisApp {
                     if !alerts.is_empty() {
                         self.quarantine_alerts = alerts;
                     }
+                }
+                UiEvent::LaunchFailed { game_id, error } => {
+                    self.launch_errors.insert(game_id, error);
+                }
+                UiEvent::LaunchCleared { game_id } => {
+                    self.launch_errors.remove(&game_id);
                 }
                 #[cfg(target_os = "linux")]
                 UiEvent::CpuidAuditLoaded {
