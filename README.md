@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-1e1f22?style=flat-square&labelColor=161618&color=c99a26" alt="Platform: Linux | Windows">
-  <img src="https://img.shields.io/badge/Version-v0.1.0--alpha.2-1e1f22?style=flat-square&labelColor=161618&color=2e3036" alt="Version: v0.1.0-alpha.2">
+  <img src="https://img.shields.io/badge/Version-v0.1.0--alpha.3-1e1f22?style=flat-square&labelColor=161618&color=2e3036" alt="Version: v0.1.0-alpha.3">
   <img src="https://img.shields.io/badge/Language-Rust-1e1f22?style=flat-square&labelColor=161618&color=c99a26" alt="Language: Rust">
 </p>
 
