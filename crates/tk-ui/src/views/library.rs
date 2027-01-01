@@ -157,10 +157,18 @@ pub fn render_cover_card(
 
     let border_t = if is_selected { 1.0 } else { hover_t };
     let border_col = lerp_color(theme::BORDER, theme::ACCENT_TELEMETRY, border_t);
+    let is_gamepad_focus = app.gamepad_mode && is_selected;
     ui.painter().rect_stroke(
         cover_rect,
         radius,
-        Stroke::new(1.5_f32, border_col),
+        Stroke::new(
+            if is_gamepad_focus { 2.5_f32 } else { 1.5_f32 },
+            if is_gamepad_focus {
+                Color32::from_rgb(0xde, 0xb0, 0x32)
+            } else {
+                border_col
+            },
+        ),
         StrokeKind::Inside,
     );
 

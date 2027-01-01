@@ -1954,7 +1954,10 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                     sessions.lock().await.remove(&game_id)
                                 {
                                     let res = tokio::task::spawn_blocking(move || {
-                                        tk_platform::game_process::stop_managed_game_process(&handle)
+                                        let out = tk_platform::game_process::stop_managed_game_process(&handle);
+                                        #[cfg(target_os = "linux")]
+                                        tk_platform::game_process::clear_active_game_state(Some(handle.pid));
+                                        out
                                     })
                                     .await;
                                     let _ = stop_tx.send(()).await;
@@ -2111,6 +2114,26 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                         let mut child_opt = Some(child);
                                         let (stop_tx, mut stop_rx) =
                                             tokio::sync::mpsc::channel::<()>(1);
+                                        #[cfg(target_os = "linux")]
+                                        let launched_pid = proc_handle.pid;
+                                        #[cfg(target_os = "linux")]
+                                        tk_platform::game_process::write_active_game_state(
+                                            &tk_platform::game_process::ActiveGameState {
+                                                game_id: game.game_id.clone(),
+                                                title: game.title.clone(),
+                                                pid: proc_handle.pid,
+                                                pgid: proc_handle.pgid,
+                                                prefix_path: proc_handle
+                                                    .prefix_path
+                                                    .as_ref()
+                                                    .map(|p| p.to_string_lossy().to_string()),
+                                                runner_dir: proc_handle
+                                                    .runner_dir
+                                                    .as_ref()
+                                                    .map(|p| p.to_string_lossy().to_string()),
+                                                freeze_on_overlay: false,
+                                            },
+                                        );
                                         running_sessions.lock().await.insert(
                                             game.game_id.clone(),
                                             (proc_handle, stop_tx),
@@ -2222,6 +2245,8 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                 }
                                             }
                                             sessions_mon.lock().await.remove(&game_mon.game_id);
+                                            #[cfg(target_os = "linux")]
+                                            tk_platform::game_process::clear_active_game_state(Some(launched_pid));
 
                                             #[cfg(target_os = "linux")]
                                             if game_mon.linuwux_config.enabled

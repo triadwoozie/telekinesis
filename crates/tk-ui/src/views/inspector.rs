@@ -559,15 +559,24 @@ pub fn render_inspector_tab(app: &mut TelekinesisApp, ctx: &egui::Context, ui: &
             if widgets::toggle_switch(ui, &mut game.gamescope_enabled, "Gamescope").clicked() {
                 changed = true;
             }
-            if game.gamescope_enabled
-                && ui
+            if game.gamescope_enabled {
+                if ui
                     .add_sized(
                         vec2(ui.available_width(), 28.0),
                         egui::TextEdit::singleline(&mut game.gamescope_args),
                     )
                     .changed()
-            {
-                changed = true;
+                {
+                    changed = true;
+                }
+                if ui
+                    .small_button("Preset: FSR 720p→1080p")
+                    .on_hover_text("Optional gamescope FSR preset tuned for Radeon 680M (1280×720 → 1920×1080 fullscreen)")
+                    .clicked()
+                {
+                    game.gamescope_args = "-W 1920 -H 1080 -w 1280 -h 720 -F fsr -f".to_string();
+                    changed = true;
+                }
             }
             if widgets::toggle_switch(ui, &mut game.mangohud_enabled, "MangoHud").clicked() {
                 changed = true;

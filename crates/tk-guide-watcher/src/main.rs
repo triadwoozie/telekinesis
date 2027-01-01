@@ -1,0 +1,475 @@
+//! Passive Xbox/Guide button (`BTN_MODE`) watcher for the Telekinesis gaming session.
+//!
+//! - Opens `/dev/input/event*` strictly read-only (`O_RDONLY | O_NONBLOCK`) with **NO**
+//!   `EVIOCGRAB`, so games keep full controller input and rumble.
+//! - Uses `inotify` on `/dev/input` to pick up hotplugged / reconnected Bluetooth controllers.
+//! - Never silently swallows `EACCES` permission errors: prints an explicit fix command.
+//! - While the Quickshell gaming overlay is open, forwards D-Pad / Left Stick / A / B via IPC.
+//! - Optionally sends `SIGSTOP`/`SIGCONT` to the game process group if `freeze_on_overlay: true`
+//!   is set in `telekinesis-active-game.json` (default OFF; WARNING: can disrupt Wine/Proton
+//!   audio buffers and disconnect online multiplayer games).
+
+use inotify::{Inotify, WatchMask};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const OVERLAY_CONFIG_PATH: &str = "/home/triadwoozie/.config/quickshell/telekinesis-gaming";
+const QUICKSHELL_BIN: &str = "/home/triadwoozie/.local/bin/quickshell";
+const TELEKINESIS_APP_ID: &str = "io.github.triadwoozie.telekinesis";
+
+// Linux input event constants (linux/input-event-codes.h)
+const EV_KEY: u16 = 0x01;
+const EV_ABS: u16 = 0x03;
+
+const BTN_SOUTH: u16 = 0x130; // 304 (A / Cross)
+const BTN_EAST: u16 = 0x131; // 305 (B / Circle)
+const BTN_MODE: u16 = 0x13c; // 316 (Xbox / Guide / PS button)
+const BTN_DPAD_UP: u16 = 0x220;
+const BTN_DPAD_DOWN: u16 = 0x221;
+const BTN_DPAD_LEFT: u16 = 0x222;
+const BTN_DPAD_RIGHT: u16 = 0x223;
+
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
+
+const STICK_DEADZONE: i32 = 12000;
+const STICK_REPEAT_DELAY: Duration = Duration::from_millis(380);
+const STICK_REPEAT_INTERVAL: Duration = Duration::from_millis(140);
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct InputEvent {
+    tv_sec: libc::time_t,
+    tv_usec: libc::suseconds_t,
+    type_: u16,
+    code: u16,
+    value: i32,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct GamingState {
+    telekinesis_window_id: Option<String>,
+    active_game_window_id: Option<String>,
+    active_game_title: Option<String>,
+    active_game_pid: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ActiveGameFile {
+    pgid: i32,
+    #[serde(default)]
+    freeze_on_overlay: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct NiriWindow {
+    id: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    app_id: Option<String>,
+    #[serde(default)]
+    pid: Option<u32>,
+}
+
+struct DeviceEntry {
+    fd: i32,
+    path: PathBuf,
+    stick_x_dir: i8,
+    stick_y_dir: i8,
+    last_stick_nav: Option<Instant>,
+    stick_repeated: bool,
+}
+
+impl Drop for DeviceEntry {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                libc::close(self.fd);
+            }
+        }
+    }
+}
+
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn state_file_path() -> PathBuf {
+    runtime_dir().join("telekinesis-gaming-state.json")
+}
+
+fn overlay_flag_path() -> PathBuf {
+    runtime_dir().join("telekinesis-overlay-open")
+}
+
+fn active_game_file_path() -> PathBuf {
+    runtime_dir().join("telekinesis-active-game.json")
+}
+
+fn is_overlay_open() -> bool {
+    overlay_flag_path().exists()
+}
+
+fn read_state() -> GamingState {
+    fs::read_to_string(state_file_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_state(state: &GamingState) {
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = fs::write(state_file_path(), json);
+    }
+}
+
+fn qs_ipc(args: &[&str]) {
+    let mut cmd = Command::new(QUICKSHELL_BIN);
+    cmd.args(["ipc", "-p", OVERLAY_CONFIG_PATH, "call", "gamingOverlay"]);
+    cmd.args(args);
+    let _ = cmd.spawn();
+}
+
+fn query_focused_window() -> Option<NiriWindow> {
+    let out = Command::new("niri")
+        .args(["msg", "-j", "focused-window"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return None;
+    }
+    serde_json::from_str(trimmed).ok()
+}
+
+fn snapshot_focused_window() -> GamingState {
+    let mut state = read_state();
+    if let Some(win) = query_focused_window() {
+        let app_id = win.app_id.as_deref().unwrap_or("");
+        if app_id == TELEKINESIS_APP_ID {
+            state.telekinesis_window_id = Some(win.id.to_string());
+        } else if !app_id.contains("telekinesis-gaming-overlay") && !app_id.is_empty() {
+            state.active_game_window_id = Some(win.id.to_string());
+            state.active_game_title = win.title.clone();
+            state.active_game_pid = win.pid.map(|p| p.to_string());
+        }
+    }
+    write_state(&state);
+    state
+}
+
+fn maybe_signal_game(freeze: bool) {
+    let Ok(raw) = fs::read_to_string(active_game_file_path()) else {
+        return;
+    };
+    let Ok(info) = serde_json::from_str::<ActiveGameFile>(&raw) else {
+        return;
+    };
+    if !info.freeze_on_overlay || info.pgid <= 0 {
+        return;
+    }
+    let sig = if freeze { libc::SIGSTOP } else { libc::SIGCONT };
+    unsafe {
+        libc::kill(-info.pgid, sig);
+    }
+}
+
+fn handle_guide_button() {
+    let was_open = is_overlay_open();
+    if !was_open {
+        let st = snapshot_focused_window();
+        if let Some(ref tk_id) = st.telekinesis_window_id {
+            qs_ipc(&["setTelekinesisWindow", tk_id]);
+        }
+        if let Some(ref game_id) = st.active_game_window_id {
+            let title = st.active_game_title.as_deref().unwrap_or("");
+            let pid = st.active_game_pid.as_deref().unwrap_or("");
+            qs_ipc(&["setActiveGame", game_id, title, pid]);
+        }
+        maybe_signal_game(true);
+    } else {
+        maybe_signal_game(false);
+    }
+    qs_ipc(&["toggle"]);
+}
+
+/// Checks if a file descriptor exposes `BTN_MODE` (code 316) via `EVIOCGBIT(EV_KEY, ...)`.
+fn has_btn_mode(fd: i32) -> bool {
+    // EVIOCGBIT(EV_KEY, len): _IOC(_IOC_READ, 'E', 0x20 + EV_KEY, len)
+    const KEY_BYTES: usize = (0x2ff / 8) + 1;
+    let mut bits = [0u8; KEY_BYTES];
+    let req: libc::c_ulong = (2u64 << 30)
+        | ((KEY_BYTES as u64) << 16)
+        | ((b'E' as u64) << 8)
+        | ((0x20 + EV_KEY as u64) & 0xff);
+    let rc = unsafe { libc::ioctl(fd, req, bits.as_mut_ptr()) };
+    if rc < 0 {
+        return false;
+    }
+    let byte_idx = (BTN_MODE as usize) / 8;
+    let bit_idx = (BTN_MODE as usize) % 8;
+    byte_idx < KEY_BYTES && (bits[byte_idx] & (1u8 << bit_idx)) != 0
+}
+
+fn try_open_device(path: &Path, reported_perm_err: &mut bool) -> Option<DeviceEntry> {
+    let fname = path.file_name()?.to_string_lossy();
+    if !fname.starts_with("event") {
+        return None;
+    }
+    let cpath = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EACCES) {
+            if !*reported_perm_err {
+                eprintln!(
+                    "ERROR: Permission denied opening {}. Add your user to the `input` group so the Guide-button watcher can read /dev/input/event*: sudo usermod -aG input $USER (then re-login).",
+                    path.display()
+                );
+                *reported_perm_err = true;
+            }
+        }
+        return None;
+    }
+    if !has_btn_mode(fd) {
+        unsafe {
+            libc::close(fd);
+        }
+        return None;
+    }
+    eprintln!("watching controller: {}", path.display());
+    Some(DeviceEntry {
+        fd,
+        path: path.to_path_buf(),
+        stick_x_dir: 0,
+        stick_y_dir: 0,
+        last_stick_nav: None,
+        stick_repeated: false,
+    })
+}
+
+fn scan_input_dir(devices: &mut HashMap<PathBuf, DeviceEntry>, reported_perm_err: &mut bool) {
+    let Ok(entries) = fs::read_dir("/dev/input") else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if devices.contains_key(&p) {
+            continue;
+        }
+        if let Some(dev) = try_open_device(&p, reported_perm_err) {
+            devices.insert(p, dev);
+        }
+    }
+}
+
+fn main() {
+    let mut devices: HashMap<PathBuf, DeviceEntry> = HashMap::new();
+    let mut reported_perm_err = false;
+    scan_input_dir(&mut devices, &mut reported_perm_err);
+
+    let mut inotify = Inotify::init().ok();
+    if let Some(ref mut ino) = inotify {
+        let _ = ino.watches().add(
+            "/dev/input",
+            WatchMask::CREATE | WatchMask::ATTRIB | WatchMask::DELETE,
+        );
+    }
+
+    let mut ino_buf = [0u8; 4096];
+    let mut ev_buf = [InputEvent {
+        tv_sec: 0,
+        tv_usec: 0,
+        type_: 0,
+        code: 0,
+        value: 0,
+    }; 16];
+
+    loop {
+        let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(devices.len() + 1);
+        let ino_fd = inotify.as_ref().map(|i| i.as_raw_fd()).unwrap_or(-1);
+        if ino_fd >= 0 {
+            pfds.push(libc::pollfd {
+                fd: ino_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        for dev in devices.values() {
+            pfds.push(libc::pollfd {
+                fd: dev.fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+
+        let timeout_ms = if is_overlay_open() { 80 } else { 1000 };
+        let rc = if pfds.is_empty() {
+            std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+            0
+        } else {
+            unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) }
+        };
+
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+        }
+
+        // Check hotplug events from inotify
+        if let Some(ref mut ino) = inotify {
+            let mut need_rescan = false;
+            if let Ok(events) = ino.read_events(&mut ino_buf) {
+                for _ in events {
+                    need_rescan = true;
+                }
+            }
+            if need_rescan {
+                scan_input_dir(&mut devices, &mut reported_perm_err);
+            }
+        }
+
+        // Track dead devices to drop
+        let mut dead: Vec<PathBuf> = Vec::new();
+        let overlay_open = is_overlay_open();
+        let now = Instant::now();
+
+        for dev in devices.values_mut() {
+            loop {
+                let bytes = unsafe {
+                    libc::read(
+                        dev.fd,
+                        ev_buf.as_mut_ptr() as *mut libc::c_void,
+                        std::mem::size_of_val(&ev_buf),
+                    )
+                };
+                if bytes < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EAGAIN)
+                        || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                    {
+                        break;
+                    }
+                    if err.raw_os_error() == Some(libc::ENODEV) {
+                        eprintln!("controller disconnected: {}", dev.path.display());
+                        dead.push(dev.path.clone());
+                    }
+                    break;
+                }
+                if bytes == 0 {
+                    break;
+                }
+                let count = (bytes as usize) / std::mem::size_of::<InputEvent>();
+                for ev in &ev_buf[..count] {
+                    if ev.type_ == EV_KEY && ev.code == BTN_MODE && ev.value == 1 {
+                        handle_guide_button();
+                        continue;
+                    }
+                    if !overlay_open {
+                        continue;
+                    }
+                    match (ev.type_, ev.code, ev.value) {
+                        (EV_KEY, BTN_SOUTH, 1) => qs_ipc(&["activate"]),
+                        (EV_KEY, BTN_EAST, 1) => {
+                            maybe_signal_game(false);
+                            qs_ipc(&["back"]);
+                        }
+                        (EV_KEY, BTN_DPAD_UP, 1) => qs_ipc(&["navUp"]),
+                        (EV_KEY, BTN_DPAD_DOWN, 1) => qs_ipc(&["navDown"]),
+                        (EV_KEY, BTN_DPAD_LEFT, 1) => qs_ipc(&["navLeft"]),
+                        (EV_KEY, BTN_DPAD_RIGHT, 1) => qs_ipc(&["navRight"]),
+                        (EV_ABS, ABS_HAT0Y, -1) => qs_ipc(&["navUp"]),
+                        (EV_ABS, ABS_HAT0Y, 1) => qs_ipc(&["navDown"]),
+                        (EV_ABS, ABS_HAT0X, -1) => qs_ipc(&["navLeft"]),
+                        (EV_ABS, ABS_HAT0X, 1) => qs_ipc(&["navRight"]),
+                        (EV_ABS, ABS_X, v) => {
+                            let d = if v < -STICK_DEADZONE {
+                                -1
+                            } else if v > STICK_DEADZONE {
+                                1
+                            } else {
+                                0
+                            };
+                            if d != dev.stick_x_dir {
+                                dev.stick_x_dir = d;
+                                dev.last_stick_nav = Some(now);
+                                dev.stick_repeated = false;
+                                if d < 0 {
+                                    qs_ipc(&["navLeft"]);
+                                } else if d > 0 {
+                                    qs_ipc(&["navRight"]);
+                                }
+                            }
+                        }
+                        (EV_ABS, ABS_Y, v) => {
+                            let d = if v < -STICK_DEADZONE {
+                                -1
+                            } else if v > STICK_DEADZONE {
+                                1
+                            } else {
+                                0
+                            };
+                            if d != dev.stick_y_dir {
+                                dev.stick_y_dir = d;
+                                dev.last_stick_nav = Some(now);
+                                dev.stick_repeated = false;
+                                if d < 0 {
+                                    qs_ipc(&["navUp"]);
+                                } else if d > 0 {
+                                    qs_ipc(&["navDown"]);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // Analog stick repeat while overlay is open
+            if overlay_open && (dev.stick_y_dir != 0 || dev.stick_x_dir != 0) {
+                let threshold = if dev.stick_repeated {
+                    STICK_REPEAT_INTERVAL
+                } else {
+                    STICK_REPEAT_DELAY
+                };
+                if dev
+                    .last_stick_nav
+                    .is_some_and(|t| now.duration_since(t) >= threshold)
+                {
+                    dev.last_stick_nav = Some(now);
+                    dev.stick_repeated = true;
+                    if dev.stick_y_dir < 0 {
+                        qs_ipc(&["navUp"]);
+                    } else if dev.stick_y_dir > 0 {
+                        qs_ipc(&["navDown"]);
+                    } else if dev.stick_x_dir < 0 {
+                        qs_ipc(&["navLeft"]);
+                    } else if dev.stick_x_dir > 0 {
+                        qs_ipc(&["navRight"]);
+                    }
+                }
+            }
+        }
+
+        for p in dead {
+            devices.remove(&p);
+        }
+    }
+}

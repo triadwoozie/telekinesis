@@ -145,6 +145,10 @@ pub struct TelekinesisApp {
     screenshot_frames: u32,
     screenshot_requested: bool,
     pub(crate) scroll_to_app_updates: bool,
+    gamepad: crate::gamepad::GamepadManager,
+    pub(crate) gamepad_mode: bool,
+    gamepad_focus_idx: usize,
+    gamepad_grid_cols: usize,
 }
 
 impl TelekinesisApp {
@@ -263,6 +267,10 @@ impl TelekinesisApp {
             screenshot_frames: 0,
             screenshot_requested: false,
             scroll_to_app_updates: false,
+            gamepad: crate::gamepad::GamepadManager::new(),
+            gamepad_mode: false,
+            gamepad_focus_idx: 0,
+            gamepad_grid_cols: 4,
         }
     }
 
@@ -314,6 +322,233 @@ impl TelekinesisApp {
         state.steam_games_loading = true;
         self.send_cmd(BackendCommand::DiscoverSteamGames);
         self.preflight = Some(state);
+    }
+
+    fn poll_gamepad(&mut self, ctx: &egui::Context) {
+        let overlay_open = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("telekinesis-overlay-open")
+            .exists();
+        if overlay_open {
+            return;
+        }
+
+        let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        // Suspend normal Telekinesis gamepad navigation whenever a child game process
+        // is actively running and Telekinesis does not have focus.
+        if !self.running_ids.is_empty() && !window_focused {
+            return;
+        }
+
+        let actions = self.gamepad.poll();
+        if self.gamepad.has_connected_gamepad() && window_focused {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+        if actions.is_empty() {
+            return;
+        }
+
+        // Guard editable text fields (exe path, working dir, launch args, search) so
+        // controller navigation never gets trapped inside them.
+        if ctx.egui_wants_keyboard_input() {
+            if actions
+                .iter()
+                .any(|a| matches!(a, crate::gamepad::GamepadAction::Back))
+            {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+            return;
+        }
+
+        self.gamepad_mode = true;
+        let empty_overrides = HashSet::new();
+        let filtered = filter_and_sort_games(
+            &self.games,
+            self.category,
+            &self.search_query,
+            self.sort_by,
+            &self.filter,
+            &self.favorites,
+            &empty_overrides,
+        );
+        let count = filtered.len();
+        let cols = self.gamepad_grid_cols.max(1);
+
+        // If a game is actively running while Telekinesis is focused, allow normal
+        // browsing ONLY via keyboard/mouse; keep gamepad nav suspended except Back/Confirm
+        // to resume the active game if the user explicitly presses Confirm on the banner.
+        if !self.running_ids.is_empty() {
+            for act in actions {
+                if act == crate::gamepad::GamepadAction::Confirm {
+                    self.resume_active_game_window();
+                }
+            }
+            return;
+        }
+
+        for act in actions {
+            match act {
+                crate::gamepad::GamepadAction::Move(dir) => {
+                    if count == 0 {
+                        continue;
+                    }
+                    let mut idx = self.gamepad_focus_idx.min(count.saturating_sub(1));
+                    idx = match dir {
+                        crate::gamepad::GamepadDir::Left => idx.saturating_sub(1),
+                        crate::gamepad::GamepadDir::Right => (idx + 1).min(count - 1),
+                        crate::gamepad::GamepadDir::Up => idx.saturating_sub(cols),
+                        crate::gamepad::GamepadDir::Down => (idx + cols).min(count - 1),
+                    };
+                    self.gamepad_focus_idx = idx;
+                    if let Some(g) = filtered.get(idx) {
+                        self.inspector_game_id = Some(g.game_id.clone());
+                    }
+                }
+                crate::gamepad::GamepadAction::Confirm => {
+                    if self.preflight.is_some()
+                        || self.deps_modal_game_id.is_some()
+                        || self.quick_delete_confirm.is_some()
+                    {
+                        continue;
+                    }
+                    if self.nav.current() == NavRoute::Library
+                        && let Some(gid) = self.inspector_game_id.clone().or_else(|| {
+                            filtered
+                                .get(self.gamepad_focus_idx.min(count.saturating_sub(1)))
+                                .map(|g| g.game_id.clone())
+                        })
+                        && let Some(g) = self.games.iter().find(|x| x.game_id == gid)
+                    {
+                        if g.is_uninstalled {
+                            self.send_cmd(BackendCommand::ReinstallGame {
+                                game_id: gid,
+                            });
+                        } else {
+                            self.send_cmd(BackendCommand::LaunchGame { game_id: gid });
+                        }
+                    }
+                }
+                crate::gamepad::GamepadAction::Back => {
+                    if self.quick_delete_confirm.is_some() {
+                        self.quick_delete_confirm = None;
+                    } else if self.deps_modal_game_id.is_some() {
+                        self.deps_modal_game_id = None;
+                    } else if self.preflight.is_some() {
+                        self.preflight = None;
+                    } else if self.right_dock_open {
+                        self.right_dock_open = false;
+                    } else if self.filter_popover_open {
+                        self.filter_popover_open = false;
+                    } else if self.nav.current() != NavRoute::Library {
+                        self.nav.push(NavRoute::Library);
+                    }
+                }
+                crate::gamepad::GamepadAction::Options => {
+                    if self.nav.current() == NavRoute::Library && count > 0 {
+                        if self.inspector_game_id.is_none()
+                            && let Some(g) = filtered.get(self.gamepad_focus_idx.min(count - 1))
+                        {
+                            self.inspector_game_id = Some(g.game_id.clone());
+                        }
+                        self.right_dock_open = !self.right_dock_open;
+                        self.inspector_tab = InspectorTab::Inspector;
+                    }
+                }
+                crate::gamepad::GamepadAction::PrevSection => {
+                    let prev = match self.nav.current() {
+                        NavRoute::Library => NavRoute::Settings,
+                        NavRoute::Downloads => NavRoute::Library,
+                        NavRoute::RunnersAndPrefixes => NavRoute::Downloads,
+                        NavRoute::Settings => NavRoute::RunnersAndPrefixes,
+                    };
+                    self.nav.push(prev);
+                }
+                crate::gamepad::GamepadAction::NextSection => {
+                    let next = match self.nav.current() {
+                        NavRoute::Library => NavRoute::Downloads,
+                        NavRoute::Downloads => NavRoute::RunnersAndPrefixes,
+                        NavRoute::RunnersAndPrefixes => NavRoute::Settings,
+                        NavRoute::Settings => NavRoute::Library,
+                    };
+                    self.nav.push(next);
+                }
+            }
+        }
+    }
+
+    fn saved_gaming_window_id(&self) -> Option<String> {
+        let path = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("telekinesis-gaming-state.json");
+        let raw = std::fs::read_to_string(path).ok()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        val.get("active_game_window_id")
+            .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+            .filter(|s| !s.is_empty())
+    }
+
+    fn resume_active_game_window(&self) {
+        if let Some(win_id) = self.saved_gaming_window_id() {
+            let _ = std::process::Command::new("niri")
+                .args(["msg", "action", "focus-window", "--id", &win_id])
+                .spawn();
+        }
+    }
+
+    fn render_resume_game_banner(&mut self, ui: &mut Ui) {
+        let Some(active_id) = self.running_ids.iter().next().cloned() else {
+            return;
+        };
+        let title = self
+            .games
+            .iter()
+            .find(|g| g.game_id == active_id)
+            .map(|g| g.title.clone())
+            .unwrap_or_else(|| "Active Game".to_string());
+        let has_win_id = self.saved_gaming_window_id().is_some();
+
+        Frame::NONE
+            .fill(theme::GOLD_TINT_BG)
+            .stroke(Stroke::new(1.0_f32, theme::GOLD_TINT_BORDER))
+            .corner_radius(theme::RADIUS_INSET)
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Running: {title}"))
+                            .color(theme::TEXT_PRIMARY)
+                            .strong(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Stop Game").clicked() {
+                            self.send_cmd(BackendCommand::StopGame {
+                                game_id: active_id.clone(),
+                            });
+                        }
+                        if has_win_id
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Resume Game (A)")
+                                            .color(theme::ON_GOLD_INK)
+                                            .strong(),
+                                    )
+                                    .fill(theme::ACCENT_PRIMARY),
+                                )
+                                .clicked()
+                        {
+                            self.resume_active_game_window();
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
     }
 
     fn drain_events(&mut self) {
@@ -1212,6 +1447,7 @@ impl TelekinesisApp {
                                 bottom: 16,
                             })
                             .show(ui, |ui| {
+                                self.render_resume_game_banner(ui);
                                 match self.view_mode {
                                     ViewMode::Grid => {
                                         let avail = ui.available_width();
@@ -1232,6 +1468,7 @@ impl TelekinesisApp {
                                             filtered_games.into_iter().map(|g| (Some(g), None)),
                                         );
 
+                                        self.gamepad_grid_cols = metrics.cols;
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = metrics.gutter;
                                             for row in items.chunks(metrics.cols) {
@@ -3386,6 +3623,7 @@ impl eframe::App for TelekinesisApp {
             return;
         }
         self.drain_events();
+        self.poll_gamepad(&ctx);
         self.art_cache.poll_decoded(&ctx);
         if !active_jobs(&self.jobs).is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));

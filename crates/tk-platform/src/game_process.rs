@@ -5,6 +5,77 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 
+/// Persisted metadata for the currently active Telekinesis-launched game so external
+/// tooling (e.g. the gaming Quick Menu overlay or Guide-button watcher) can stop the
+/// exact process group cleanly.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ActiveGameState {
+    pub game_id: String,
+    pub title: String,
+    pub pid: u32,
+    pub pgid: i32,
+    pub prefix_path: Option<String>,
+    pub runner_dir: Option<String>,
+    /// Optional, default-OFF flag for sending SIGSTOP/SIGCONT to offline single-player
+    /// games while the Quick Menu overlay is open. WARNING: can disrupt Wine/Proton audio
+    /// buffers and will disconnect online multiplayer games — leave false unless desired.
+    #[serde(default)]
+    pub freeze_on_overlay: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub fn active_game_state_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    dir.join("telekinesis-active-game.json")
+}
+
+#[cfg(target_os = "linux")]
+pub fn write_active_game_state(state: &ActiveGameState) {
+    let path = active_game_state_path();
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_active_game_state() -> Option<ActiveGameState> {
+    let path = active_game_state_path();
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+#[cfg(target_os = "linux")]
+pub fn clear_active_game_state(expected_pid: Option<u32>) {
+    let path = active_game_state_path();
+    if let Some(pid) = expected_pid
+        && let Some(st) = read_active_game_state()
+        && st.pid != pid
+    {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// Stops whichever game is recorded in `telekinesis-active-game.json` using the
+/// standard process-group SIGTERM -> wineserver -k -> 2.5s wait -> SIGKILL sequence.
+#[cfg(target_os = "linux")]
+pub fn stop_active_game_from_state() -> Result<bool, PlatformError> {
+    let Some(state) = read_active_game_state() else {
+        return Ok(false);
+    };
+    let handle = RunningGameHandle {
+        pid: state.pid,
+        pgid: state.pgid,
+        prefix_path: state.prefix_path.map(PathBuf::from),
+        runner_dir: state.runner_dir.map(PathBuf::from),
+    };
+    stop_managed_game_process(&handle)?;
+    clear_active_game_state(Some(state.pid));
+    Ok(true)
+}
+
 #[derive(Debug, Clone)]
 pub struct RunningGameHandle {
     pub pid: u32,
@@ -117,7 +188,7 @@ pub fn stop_managed_game_process(handle: &RunningGameHandle) -> Result<(), Platf
         }
 
         if pgid > 0 {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
             while std::time::Instant::now() < deadline {
                 let alive = unsafe { libc::kill(-pgid, 0) == 0 };
                 if !alive {

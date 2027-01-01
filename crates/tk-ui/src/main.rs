@@ -3,6 +3,7 @@
 mod app;
 mod art_cache;
 mod backend;
+mod gamepad;
 mod i18n;
 mod icons;
 mod theme;
@@ -32,6 +33,22 @@ fn main() -> eframe::Result<()> {
     if let Some(pos) = args.iter().position(|a| a == "--elevated-defender") {
         let code = tk_platform::defender::DefenderManager::run_elevated_cli(&args[pos + 1..]);
         std::process::exit(code);
+    }
+
+    if args.iter().any(|a| a == "--stop-active-game") {
+        #[cfg(target_os = "linux")]
+        {
+            match tk_platform::game_process::stop_active_game_from_state() {
+                Ok(true) => std::process::exit(0),
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("failed to stop active game: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        std::process::exit(1);
     }
 
     tracing_subscriber::fmt::init();
