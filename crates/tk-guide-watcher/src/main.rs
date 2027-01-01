@@ -47,6 +47,19 @@ const STICK_DEADZONE: i32 = 12000;
 const STICK_REPEAT_DELAY: Duration = Duration::from_millis(380);
 const STICK_REPEAT_INTERVAL: Duration = Duration::from_millis(140);
 
+// EVIOCGRAB: _IOW('E', 0x90, int)
+const EVIOCGRAB: libc::c_ulong = (1u64 << 30)
+    | ((std::mem::size_of::<libc::c_int>() as u64) << 16)
+    | ((b'E' as u64) << 8)
+    | 0x90;
+
+fn set_device_grab(fd: i32, grab: bool) {
+    let val: libc::c_int = if grab { 1 } else { 0 };
+    unsafe {
+        libc::ioctl(fd, EVIOCGRAB, val);
+    }
+}
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 struct InputEvent {
@@ -88,6 +101,7 @@ struct NiriWindow {
 struct DeviceEntry {
     fd: i32,
     path: PathBuf,
+    grabbed: bool,
     stick_x_dir: i8,
     stick_y_dir: i8,
     last_stick_nav: Option<Instant>,
@@ -97,6 +111,9 @@ struct DeviceEntry {
 impl Drop for DeviceEntry {
     fn drop(&mut self) {
         if self.fd >= 0 {
+            if self.grabbed {
+                set_device_grab(self.fd, false);
+            }
             unsafe {
                 libc::close(self.fd);
             }
@@ -415,6 +432,7 @@ fn try_open_device(path: &Path, reported_perm_err: &mut bool) -> Option<DeviceEn
     Some(DeviceEntry {
         fd,
         path: path.to_path_buf(),
+        grabbed: false,
         stick_x_dir: 0,
         stick_y_dir: 0,
         last_stick_nav: None,
@@ -517,6 +535,18 @@ fn main() {
         let now = Instant::now();
 
         for dev in devices.values_mut() {
+            // Exclusively grab evdev ONLY while the Quick Menu overlay is open
+            // so neither games (pengvin/Proton/Steam) nor Telekinesis see ANY
+            // controller input while navigating the overlay. Release immediately
+            // when the overlay closes so games keep full input + rumble.
+            if dev.grabbed != overlay_open {
+                set_device_grab(dev.fd, overlay_open);
+                dev.grabbed = overlay_open;
+                dev.stick_x_dir = 0;
+                dev.stick_y_dir = 0;
+                dev.last_stick_nav = None;
+                dev.stick_repeated = false;
+            }
             loop {
                 let bytes = unsafe {
                     libc::read(
