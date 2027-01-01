@@ -51,6 +51,22 @@ fn main() -> eframe::Result<()> {
         std::process::exit(1);
     }
 
+    if args.iter().any(|a| a == "--force-stop-active-game") {
+        #[cfg(target_os = "linux")]
+        {
+            match tk_platform::game_process::force_stop_active_game_from_state() {
+                Ok(true) => std::process::exit(0),
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("failed to force stop active game: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        std::process::exit(1);
+    }
+
     tracing_subscriber::fmt::init();
 
     let screenshot_path = std::env::args()

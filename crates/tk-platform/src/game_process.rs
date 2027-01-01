@@ -76,6 +76,38 @@ pub fn stop_active_game_from_state() -> Result<bool, PlatformError> {
     Ok(true)
 }
 
+/// Immediately force-stops (`SIGKILL`) the game recorded in `telekinesis-active-game.json`
+/// without waiting for graceful `SIGTERM` shutdown.
+#[cfg(target_os = "linux")]
+pub fn force_stop_active_game_from_state() -> Result<bool, PlatformError> {
+    let Some(state) = read_active_game_state() else {
+        return Ok(false);
+    };
+    if state.pgid > 0 {
+        unsafe {
+            libc::kill(-state.pgid, libc::SIGKILL);
+        }
+    }
+    if state.pid > 0 {
+        unsafe {
+            libc::kill(state.pid as i32, libc::SIGKILL);
+        }
+    }
+    if let Some(ref prefix) = state.prefix_path {
+        let pfx = PathBuf::from(prefix);
+        if pfx.exists() {
+            let runner = state.runner_dir.as_deref().map(Path::new);
+            let wineserver_bin = find_wineserver_bin(runner);
+            let _ = std::process::Command::new(&wineserver_bin)
+                .arg("-k9")
+                .env("WINEPREFIX", pfx)
+                .status();
+        }
+    }
+    clear_active_game_state(Some(state.pid));
+    Ok(true)
+}
+
 #[derive(Debug, Clone)]
 pub struct RunningGameHandle {
     pub pid: u32,
