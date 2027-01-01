@@ -69,6 +69,48 @@ fn main() -> eframe::Result<()> {
 
     tracing_subscriber::fmt::init();
 
+    // Enforce single running instance (Linux): hold a non-blocking flock for the
+    // lifetime of the process. If already running, focus the existing Niri window
+    // and exit cleanly instead of spawning a duplicate.
+    #[cfg(target_os = "linux")]
+    let _single_instance_lock = {
+        use std::os::fd::AsRawFd;
+        let lock_path = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("telekinesis.instance.lock");
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+        {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                if let Ok(out) = std::process::Command::new("niri")
+                    .args(["msg", "-j", "windows"])
+                    .output()
+                    && let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+                    && let Some(id) = list.iter().find_map(|w| {
+                        (w.get("app_id").and_then(|a| a.as_str())
+                            == Some("io.github.triadwoozie.telekinesis"))
+                        .then(|| w.get("id").and_then(|i| i.as_u64()))
+                        .flatten()
+                    })
+                {
+                    let _ = std::process::Command::new("niri")
+                        .args(["msg", "action", "focus-window", "--id", &id.to_string()])
+                        .status();
+                }
+                std::process::exit(0);
+            }
+            Some(file)
+        } else {
+            None
+        }
+    };
+
     let screenshot_path = std::env::args()
         .position(|a| a == "--screenshot")
         .and_then(|idx| std::env::args().nth(idx + 1))
