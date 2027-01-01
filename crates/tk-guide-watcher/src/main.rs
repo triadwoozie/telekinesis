@@ -4,7 +4,7 @@
 //!   `EVIOCGRAB`, so games keep full controller input and rumble.
 //! - Uses `inotify` on `/dev/input` to pick up hotplugged / reconnected Bluetooth controllers.
 //! - Never silently swallows `EACCES` permission errors: prints an explicit fix command.
-//! - While the Quickshell gaming overlay is open, forwards D-Pad / Left Stick / A / B via IPC.
+//! - While the crabshell gaming overlay is open, forwards D-Pad / Left Stick / A / B via Unix socket IPC.
 //! - Optionally sends `SIGSTOP`/`SIGCONT` to the game process group if `freeze_on_overlay: true`
 //!   is set in `telekinesis-active-game.json` (default OFF; WARNING: can disrupt Wine/Proton
 //!   audio buffers and disconnect online multiplayer games).
@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
+use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const OVERLAY_CONFIG_PATH: &str = "/home/triadwoozie/.config/quickshell/telekinesis-gaming";
-const QUICKSHELL_BIN: &str = "/home/triadwoozie/.local/bin/quickshell";
 const TELEKINESIS_APP_ID: &str = "io.github.triadwoozie.telekinesis";
 
 // Linux input event constants (linux/input-event-codes.h)
@@ -134,11 +134,19 @@ fn write_state(state: &GamingState) {
     }
 }
 
-fn qs_ipc(args: &[&str]) {
-    let mut cmd = Command::new(QUICKSHELL_BIN);
-    cmd.args(["ipc", "-p", OVERLAY_CONFIG_PATH, "call", "gamingOverlay"]);
-    cmd.args(args);
-    let _ = cmd.spawn();
+fn overlay_socket_path() -> PathBuf {
+    runtime_dir().join("tk-gaming-overlay.sock")
+}
+
+fn overlay_ipc(payload: serde_json::Value) {
+    let sock = overlay_socket_path();
+    let Ok(mut stream) = UnixStream::connect(&sock) else {
+        return;
+    };
+    if let Ok(mut line) = serde_json::to_string(&payload) {
+        line.push('\n');
+        let _ = stream.write_all(line.as_bytes());
+    }
 }
 
 fn query_focused_window() -> Option<NiriWindow> {
@@ -194,18 +202,26 @@ fn handle_guide_button() {
     if !was_open {
         let st = snapshot_focused_window();
         if let Some(ref tk_id) = st.telekinesis_window_id {
-            qs_ipc(&["setTelekinesisWindow", tk_id]);
+            overlay_ipc(serde_json::json!({
+                "cmd": "setTelekinesisWindow",
+                "id": tk_id,
+            }));
         }
         if let Some(ref game_id) = st.active_game_window_id {
             let title = st.active_game_title.as_deref().unwrap_or("");
             let pid = st.active_game_pid.as_deref().unwrap_or("");
-            qs_ipc(&["setActiveGame", game_id, title, pid]);
+            overlay_ipc(serde_json::json!({
+                "cmd": "setActiveGame",
+                "id": game_id,
+                "title": title,
+                "pid": pid,
+            }));
         }
         maybe_signal_game(true);
     } else {
         maybe_signal_game(false);
     }
-    qs_ipc(&["toggle"]);
+    overlay_ipc(serde_json::json!({ "cmd": "toggle" }));
 }
 
 /// Checks if a file descriptor exposes `BTN_MODE` (code 316) via `EVIOCGBIT(EV_KEY, ...)`.
@@ -386,19 +402,19 @@ fn main() {
                         continue;
                     }
                     match (ev.type_, ev.code, ev.value) {
-                        (EV_KEY, BTN_SOUTH, 1) => qs_ipc(&["activate"]),
+                        (EV_KEY, BTN_SOUTH, 1) => overlay_ipc(serde_json::json!({ "cmd": "activate" })),
                         (EV_KEY, BTN_EAST, 1) => {
                             maybe_signal_game(false);
-                            qs_ipc(&["back"]);
+                            overlay_ipc(serde_json::json!({ "cmd": "back" }));
                         }
-                        (EV_KEY, BTN_DPAD_UP, 1) => qs_ipc(&["navUp"]),
-                        (EV_KEY, BTN_DPAD_DOWN, 1) => qs_ipc(&["navDown"]),
-                        (EV_KEY, BTN_DPAD_LEFT, 1) => qs_ipc(&["navLeft"]),
-                        (EV_KEY, BTN_DPAD_RIGHT, 1) => qs_ipc(&["navRight"]),
-                        (EV_ABS, ABS_HAT0Y, -1) => qs_ipc(&["navUp"]),
-                        (EV_ABS, ABS_HAT0Y, 1) => qs_ipc(&["navDown"]),
-                        (EV_ABS, ABS_HAT0X, -1) => qs_ipc(&["navLeft"]),
-                        (EV_ABS, ABS_HAT0X, 1) => qs_ipc(&["navRight"]),
+                        (EV_KEY, BTN_DPAD_UP, 1) => overlay_ipc(serde_json::json!({ "cmd": "navUp" })),
+                        (EV_KEY, BTN_DPAD_DOWN, 1) => overlay_ipc(serde_json::json!({ "cmd": "navDown" })),
+                        (EV_KEY, BTN_DPAD_LEFT, 1) => overlay_ipc(serde_json::json!({ "cmd": "navLeft" })),
+                        (EV_KEY, BTN_DPAD_RIGHT, 1) => overlay_ipc(serde_json::json!({ "cmd": "navRight" })),
+                        (EV_ABS, ABS_HAT0Y, -1) => overlay_ipc(serde_json::json!({ "cmd": "navUp" })),
+                        (EV_ABS, ABS_HAT0Y, 1) => overlay_ipc(serde_json::json!({ "cmd": "navDown" })),
+                        (EV_ABS, ABS_HAT0X, -1) => overlay_ipc(serde_json::json!({ "cmd": "navLeft" })),
+                        (EV_ABS, ABS_HAT0X, 1) => overlay_ipc(serde_json::json!({ "cmd": "navRight" })),
                         (EV_ABS, ABS_X, v) => {
                             let d = if v < -STICK_DEADZONE {
                                 -1
@@ -412,9 +428,9 @@ fn main() {
                                 dev.last_stick_nav = Some(now);
                                 dev.stick_repeated = false;
                                 if d < 0 {
-                                    qs_ipc(&["navLeft"]);
+                                    overlay_ipc(serde_json::json!({ "cmd": "navLeft" }));
                                 } else if d > 0 {
-                                    qs_ipc(&["navRight"]);
+                                    overlay_ipc(serde_json::json!({ "cmd": "navRight" }));
                                 }
                             }
                         }
@@ -431,9 +447,9 @@ fn main() {
                                 dev.last_stick_nav = Some(now);
                                 dev.stick_repeated = false;
                                 if d < 0 {
-                                    qs_ipc(&["navUp"]);
+                                    overlay_ipc(serde_json::json!({ "cmd": "navUp" }));
                                 } else if d > 0 {
-                                    qs_ipc(&["navDown"]);
+                                    overlay_ipc(serde_json::json!({ "cmd": "navDown" }));
                                 }
                             }
                         }
@@ -456,13 +472,13 @@ fn main() {
                     dev.last_stick_nav = Some(now);
                     dev.stick_repeated = true;
                     if dev.stick_y_dir < 0 {
-                        qs_ipc(&["navUp"]);
+                        overlay_ipc(serde_json::json!({ "cmd": "navUp" }));
                     } else if dev.stick_y_dir > 0 {
-                        qs_ipc(&["navDown"]);
+                        overlay_ipc(serde_json::json!({ "cmd": "navDown" }));
                     } else if dev.stick_x_dir < 0 {
-                        qs_ipc(&["navLeft"]);
+                        overlay_ipc(serde_json::json!({ "cmd": "navLeft" }));
                     } else if dev.stick_x_dir > 0 {
-                        qs_ipc(&["navRight"]);
+                        overlay_ipc(serde_json::json!({ "cmd": "navRight" }));
                     }
                 }
             }
