@@ -115,7 +115,7 @@ fn state_file_path() -> PathBuf {
 }
 
 fn overlay_flag_path() -> PathBuf {
-    runtime_dir().join("telekinesis-overlay-open")
+    runtime_dir().join("tk-overlay-open")
 }
 
 fn active_game_file_path() -> PathBuf {
@@ -123,7 +123,19 @@ fn active_game_file_path() -> PathBuf {
 }
 
 fn is_overlay_open() -> bool {
-    overlay_flag_path().exists()
+    let path = overlay_flag_path();
+    if !path.exists() {
+        return false;
+    }
+    if let Ok(raw) = fs::read_to_string(&path)
+        && let Ok(pid) = raw.trim().parse::<u32>()
+        && pid > 1
+        && !is_pid_alive(pid)
+    {
+        let _ = fs::remove_file(&path);
+        return false;
+    }
+    true
 }
 
 fn read_state() -> GamingState {
@@ -237,29 +249,37 @@ fn spawn_telekinesis_detached() {
 }
 
 /// Checks if a recorded active game has exited while `TELEKINESIS_EXIT_ON_LAUNCH=1`.
-/// Only clears `telekinesis-active-game.json` and respawns Telekinesis once the game
-/// PID is gone and no Telekinesis window is currently open.
-fn check_game_exit_respawn(last_respawn: &mut Option<Instant>) {
+/// Only respawns Telekinesis when a previously observed alive game PID exits, so manually
+/// closing Telekinesis (`Mod+Shift+Q` or Quit) never causes an unwanted respawn.
+fn check_game_exit_respawn(seen_game_pid: &mut Option<u32>, last_respawn: &mut Option<Instant>) {
     if std::env::var("TELEKINESIS_EXIT_ON_LAUNCH").as_deref() != Ok("1") {
         return;
     }
     let path = active_game_file_path();
     let Ok(raw) = fs::read_to_string(&path) else {
+        *seen_game_pid = None;
         return;
     };
     let Ok(info) = serde_json::from_str::<ActiveGameFile>(&raw) else {
+        *seen_game_pid = None;
         return;
     };
     let alive = (info.pid > 1 && is_pid_alive(info.pid))
         || (info.pgid > 1 && unsafe { libc::kill(-info.pgid, 0) == 0 });
     if alive {
+        *seen_game_pid = Some(info.pid);
+        return;
+    }
+    // Only trigger respawn if we actually watched this game running first.
+    let was_running = seen_game_pid.take().is_some();
+    let _ = fs::remove_file(&path);
+    if !was_running {
         return;
     }
     // Wait out respawn cooldown to avoid double-spawning on quick transitions.
     if last_respawn.is_some_and(|t| t.elapsed() < RESPAWN_COOLDOWN) {
         return;
     }
-    let _ = fs::remove_file(&path);
     if !is_telekinesis_window_open() {
         eprintln!("active game exited; respawning Telekinesis");
         spawn_telekinesis_detached();
@@ -403,6 +423,7 @@ fn main() {
     }; 16];
 
     let mut last_game_poll = Instant::now();
+    let mut seen_game_pid: Option<u32> = None;
     let mut last_respawn: Option<Instant> = None;
 
     loop {
@@ -579,7 +600,7 @@ fn main() {
 
         if last_game_poll.elapsed() >= GAME_ALIVE_POLL_INTERVAL {
             last_game_poll = Instant::now();
-            check_game_exit_respawn(&mut last_respawn);
+            check_game_exit_respawn(&mut seen_game_pid, &mut last_respawn);
         }
     }
 }

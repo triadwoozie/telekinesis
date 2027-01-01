@@ -326,24 +326,43 @@ impl TelekinesisApp {
         self.preflight = Some(state);
     }
 
-    fn poll_gamepad(&mut self, ctx: &egui::Context) {
-        let overlay_open = std::env::var_os("XDG_RUNTIME_DIR")
+    fn is_overlay_open() -> bool {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("telekinesis-overlay-open")
-            .exists();
-        if overlay_open {
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let path = dir.join("tk-overlay-open");
+        if !path.exists() {
+            return false;
+        }
+        // Clear stale flag if the recorded overlay PID is no longer alive.
+        #[cfg(target_os = "linux")]
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+            && pid > 1
+            && unsafe { libc::kill(pid, 0) != 0 }
+        {
+            let _ = std::fs::remove_file(&path);
+            return false;
+        }
+        true
+    }
+
+    fn poll_gamepad(&mut self, ctx: &egui::Context) {
+        let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        let overlay_open = Self::is_overlay_open();
+        // Always drain pending gilrs events so buffered button presses from while
+        // the overlay was open or unfocused never replay once focus returns.
+        let actions = self.gamepad.poll();
+        if overlay_open || !window_focused {
             return;
         }
 
-        let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // Suspend normal Telekinesis gamepad navigation whenever a child game process
-        // is actively running and Telekinesis does not have focus.
+        // is actively running.
         if !self.running_ids.is_empty() && !window_focused {
             return;
         }
 
-        let actions = self.gamepad.poll();
         if self.gamepad.has_connected_gamepad() && window_focused {
             ctx.request_repaint_after(std::time::Duration::from_millis(32));
         }
