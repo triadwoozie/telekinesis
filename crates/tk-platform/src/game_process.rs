@@ -33,9 +33,13 @@ pub fn active_game_state_path() -> PathBuf {
 
 #[cfg(target_os = "linux")]
 pub fn write_active_game_state(state: &ActiveGameState) {
+    use std::io::Write;
     let path = active_game_state_path();
-    if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = std::fs::write(path, json);
+    if let Ok(json) = serde_json::to_string_pretty(state)
+        && let Ok(mut f) = std::fs::File::create(&path)
+    {
+        let _ = f.write_all(json.as_bytes());
+        let _ = f.sync_all();
     }
 }
 
@@ -148,9 +152,13 @@ pub fn spawn_managed_game_process(
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         unsafe {
             cmd.pre_exec(|| {
-                libc::setpgid(0, 0);
+                libc::setsid();
                 Ok(())
             });
         }

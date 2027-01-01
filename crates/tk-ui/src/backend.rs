@@ -338,6 +338,7 @@ pub enum UiEvent {
     LaunchCleared {
         game_id: String,
     },
+    ExitForLaunchedGame,
     #[cfg(target_os = "linux")]
     CpuidAuditLoaded {
         report: CpuidAuditReport,
@@ -2154,6 +2155,15 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                                                 game.title
                                             )))
                                             .await;
+
+                                        // Gaming-session RAM optimization: when TELEKINESIS_EXIT_ON_LAUNCH=1,
+                                        // exit cleanly after the detached game has started and its active-game
+                                        // JSON has been flushed. Do NOT clear the JSON or kill the game group.
+                                        if std::env::var("TELEKINESIS_EXIT_ON_LAUNCH").as_deref() == Ok("1") {
+                                            let _ = event_tx.send(UiEvent::ExitForLaunchedGame).await;
+                                            ctx.request_repaint();
+                                            continue;
+                                        }
 
                                         let db_mon = Arc::clone(&db);
                                         let tx_mon = event_tx.clone();

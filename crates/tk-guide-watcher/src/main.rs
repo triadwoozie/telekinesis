@@ -22,6 +22,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const TELEKINESIS_APP_ID: &str = "io.github.triadwoozie.telekinesis";
+const TELEKINESIS_BIN: &str = "/home/triadwoozie/.local/bin/telekinesis";
+const GAME_ALIVE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const RESPAWN_COOLDOWN: Duration = Duration::from_secs(5);
 
 // Linux input event constants (linux/input-event-codes.h)
 const EV_KEY: u16 = 0x01;
@@ -64,6 +67,8 @@ struct GamingState {
 
 #[derive(Debug, Deserialize)]
 struct ActiveGameFile {
+    #[serde(default)]
+    pid: u32,
     pgid: i32,
     #[serde(default)]
     freeze_on_overlay: bool,
@@ -179,6 +184,87 @@ fn snapshot_focused_window() -> GamingState {
     }
     write_state(&state);
     state
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
+    if !alive {
+        return false;
+    }
+    // Treat zombie ('Z') processes as exited so respawn doesn't stall.
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(rparen) = stat.rfind(')')
+        && let Some(state_ch) = stat[rparen + 1..].trim_start().chars().next()
+        && state_ch == 'Z'
+    {
+        return false;
+    }
+    true
+}
+
+fn is_telekinesis_window_open() -> bool {
+    let Ok(out) = Command::new("niri").args(["msg", "-j", "windows"]).output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(windows) = serde_json::from_slice::<Vec<NiriWindow>>(&out.stdout) else {
+        return false;
+    };
+    windows
+        .iter()
+        .any(|w| w.app_id.as_deref() == Some(TELEKINESIS_APP_ID))
+}
+
+fn spawn_telekinesis_detached() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut cmd = Command::new(TELEKINESIS_BIN);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let _ = cmd.spawn();
+}
+
+/// Checks if a recorded active game has exited while `TELEKINESIS_EXIT_ON_LAUNCH=1`.
+/// Only clears `telekinesis-active-game.json` and respawns Telekinesis once the game
+/// PID is gone and no Telekinesis window is currently open.
+fn check_game_exit_respawn(last_respawn: &mut Option<Instant>) {
+    if std::env::var("TELEKINESIS_EXIT_ON_LAUNCH").as_deref() != Ok("1") {
+        return;
+    }
+    let path = active_game_file_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(info) = serde_json::from_str::<ActiveGameFile>(&raw) else {
+        return;
+    };
+    let alive = (info.pid > 1 && is_pid_alive(info.pid))
+        || (info.pgid > 1 && unsafe { libc::kill(-info.pgid, 0) == 0 });
+    if alive {
+        return;
+    }
+    // Wait out respawn cooldown to avoid double-spawning on quick transitions.
+    if last_respawn.is_some_and(|t| t.elapsed() < RESPAWN_COOLDOWN) {
+        return;
+    }
+    let _ = fs::remove_file(&path);
+    if !is_telekinesis_window_open() {
+        eprintln!("active game exited; respawning Telekinesis");
+        spawn_telekinesis_detached();
+        *last_respawn = Some(Instant::now());
+    }
 }
 
 fn maybe_signal_game(freeze: bool) {
@@ -315,6 +401,9 @@ fn main() {
         code: 0,
         value: 0,
     }; 16];
+
+    let mut last_game_poll = Instant::now();
+    let mut last_respawn: Option<Instant> = None;
 
     loop {
         let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(devices.len() + 1);
@@ -486,6 +575,11 @@ fn main() {
 
         for p in dead {
             devices.remove(&p);
+        }
+
+        if last_game_poll.elapsed() >= GAME_ALIVE_POLL_INTERVAL {
+            last_game_poll = Instant::now();
+            check_game_exit_respawn(&mut last_respawn);
         }
     }
 }

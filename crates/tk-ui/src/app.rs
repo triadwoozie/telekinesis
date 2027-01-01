@@ -149,6 +149,7 @@ pub struct TelekinesisApp {
     pub(crate) gamepad_mode: bool,
     gamepad_focus_idx: usize,
     gamepad_grid_cols: usize,
+    exit_for_game: bool,
 }
 
 impl TelekinesisApp {
@@ -271,6 +272,7 @@ impl TelekinesisApp {
             gamepad_mode: false,
             gamepad_focus_idx: 0,
             gamepad_grid_cols: 4,
+            exit_for_game: false,
         }
     }
 
@@ -755,6 +757,9 @@ impl TelekinesisApp {
                 }
                 UiEvent::LaunchCleared { game_id } => {
                     self.launch_errors.remove(&game_id);
+                }
+                UiEvent::ExitForLaunchedGame => {
+                    self.exit_for_game = true;
                 }
                 #[cfg(target_os = "linux")]
                 UiEvent::CpuidAuditLoaded {
@@ -3615,10 +3620,12 @@ impl eframe::App for TelekinesisApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if matches!(
-            *self.backend.updates.state.borrow(),
-            updates::State::Relaunching
-        ) {
+        if self.exit_for_game
+            || matches!(
+                *self.backend.updates.state.borrow(),
+                updates::State::Relaunching
+            )
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
