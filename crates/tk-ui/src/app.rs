@@ -149,6 +149,7 @@ pub struct TelekinesisApp {
     pub(crate) gamepad_mode: bool,
     gamepad_focus_idx: usize,
     gamepad_grid_cols: usize,
+    gamepad_cooldown_until: Option<std::time::Instant>,
     exit_for_game: bool,
 }
 
@@ -272,6 +273,7 @@ impl TelekinesisApp {
             gamepad_mode: false,
             gamepad_focus_idx: 0,
             gamepad_grid_cols: 4,
+            gamepad_cooldown_until: None,
             exit_for_game: false,
         }
     }
@@ -348,14 +350,29 @@ impl TelekinesisApp {
     }
 
     fn poll_gamepad(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
         let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         let overlay_open = Self::is_overlay_open();
-        // Always drain pending gilrs events so buffered button presses from while
-        // the overlay was open or unfocused never replay once focus returns.
-        let actions = self.gamepad.poll();
+
+        // While the overlay is open OR Telekinesis is unfocused, drain and reset
+        // ALL gilrs events/state and extend a 350ms post-close cooldown so the
+        // button press that closes the overlay never leaks into Telekinesis.
         if overlay_open || !window_focused {
+            self.gamepad.drain_and_reset();
+            self.gamepad_cooldown_until = Some(now + std::time::Duration::from_millis(350));
             return;
         }
+
+        if let Some(until) = self.gamepad_cooldown_until {
+            if now < until {
+                self.gamepad.drain_and_reset();
+                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+                return;
+            }
+            self.gamepad_cooldown_until = None;
+        }
+
+        let actions = self.gamepad.poll();
 
         // Suspend normal Telekinesis gamepad navigation whenever a child game process
         // is actively running.

@@ -306,6 +306,9 @@ fn maybe_signal_game(freeze: bool) {
 fn handle_guide_button() {
     let was_open = is_overlay_open();
     if !was_open {
+        // Set flag IMMEDIATELY before IPC so Telekinesis (gilrs) stops reacting
+        // on the very same millisecond, before the overlay's 50ms IPC poll tick.
+        let _ = fs::write(overlay_flag_path(), format!("{}\n", std::process::id()));
         let st = snapshot_focused_window();
         if let Some(ref tk_id) = st.telekinesis_window_id {
             overlay_ipc(serde_json::json!({
@@ -328,6 +331,40 @@ fn handle_guide_button() {
         maybe_signal_game(false);
     }
     overlay_ipc(serde_json::json!({ "cmd": "toggle" }));
+}
+
+fn external_display_connected() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.contains("-HDMI-") || name.contains("-DP-") {
+            let status_path = ent.path().join("status");
+            if let Ok(st) = fs::read_to_string(status_path)
+                && st.trim() == "connected"
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Keeps only the external monitor active when connected, or eDP-1 when undocked.
+fn sync_laptop_panel(last_ext_state: &mut Option<bool>) {
+    if std::env::var("TELEKINESIS_GAMING_SESSION").as_deref() != Ok("1") {
+        return;
+    }
+    let ext = external_display_connected();
+    if *last_ext_state == Some(ext) {
+        return;
+    }
+    *last_ext_state = Some(ext);
+    let action = if ext { "off" } else { "on" };
+    let _ = Command::new("niri")
+        .args(["msg", "output", "eDP-1", action])
+        .status();
 }
 
 /// Checks if a file descriptor exposes `BTN_MODE` (code 316) via `EVIOCGBIT(EV_KEY, ...)`.
@@ -425,6 +462,8 @@ fn main() {
     let mut last_game_poll = Instant::now();
     let mut seen_game_pid: Option<u32> = None;
     let mut last_respawn: Option<Instant> = None;
+    let mut last_ext_state: Option<bool> = None;
+    sync_laptop_panel(&mut last_ext_state);
 
     loop {
         let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(devices.len() + 1);
@@ -601,6 +640,7 @@ fn main() {
         if last_game_poll.elapsed() >= GAME_ALIVE_POLL_INTERVAL {
             last_game_poll = Instant::now();
             check_game_exit_respawn(&mut seen_game_pid, &mut last_respawn);
+            sync_laptop_panel(&mut last_ext_state);
         }
     }
 }

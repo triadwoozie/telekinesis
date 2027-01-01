@@ -144,6 +144,18 @@ impl GamepadManager {
         actions
     }
 
+    /// Drains all pending gilrs events and clears stick/dpad repeat state so no
+    /// button presses or held directions buffered while covered/unfocused replay.
+    pub fn drain_and_reset(&mut self) {
+        if let Some(ref mut gilrs) = self.gilrs {
+            while gilrs.next_event().is_some() {}
+        }
+        self.stick_x = 0.0;
+        self.stick_y = 0.0;
+        self.held_dir = None;
+        self.next_repeat_at = None;
+    }
+
     pub fn has_connected_gamepad(&self) -> bool {
         self.gilrs
             .as_ref()
