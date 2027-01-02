@@ -292,7 +292,24 @@ pub fn launch_steam_uri(app_id: u32, launch_args: &str) -> Result<(), PlatformEr
 
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("xdg-open").arg(&uri).spawn()?;
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let has_steam = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("steam").is_file()))
+            .unwrap_or(false);
+        let program = if has_steam { "steam" } else { "xdg-open" };
+        let mut cmd = std::process::Command::new(program);
+        cmd.arg(&uri)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        cmd.spawn()?;
         Ok(())
     }
 

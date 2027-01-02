@@ -2004,7 +2004,6 @@ pub fn spawn_backend(ctx: egui::Context) -> BackendHandle {
                             };
                             if let Some(mut game) = game_opt {
                                 if game.install_origin == InstallOrigin::Steam
-                                    && game.exe_path.as_os_str().is_empty()
                                     && let Some(app_id) = game.steam_app_id
                                 {
                                     if let Err(e) = tk_platform::game_process::launch_steam_uri(
